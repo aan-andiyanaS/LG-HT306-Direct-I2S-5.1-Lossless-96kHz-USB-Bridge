@@ -48,3 +48,8 @@ docs/SN74LVC244A/
 **/.venv/
 .pytest_cache/
 *.egg-info/
+
+# Local UI design plugins & prototypes
+.agents/plugins/anatomy/
+.agents/plugins/hallmark/
+pc_stream_app/ui/*.prototype.html

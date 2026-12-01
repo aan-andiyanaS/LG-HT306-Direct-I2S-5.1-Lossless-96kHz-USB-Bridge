@@ -65,7 +65,7 @@ Untuk menjamin aliran audio bebas *glitch* tanpa pernah mematikkan interupsi glo
 ```mermaid
 flowchart LR
     subgraph CORE0["Core 0 (USB & Control)"]
-        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B)"]
+        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B\n+ EP 0x83 IN Feedback Queue)"]
         REASM["ht306_usb_process_vendor_stream()\n(Bulk memcpy Reassembler)"]
         USB_TASK --> REASM
     end
@@ -81,11 +81,11 @@ flowchart LR
     end
 
     subgraph SPSC2["Wait-Free Queue 2"]
-        PIO_RB["g_pio_ring_buffer[64 Blocks]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[64] + Prefill 32 + __dmb()"]
+        PIO_RB["g_pio_ring_buffer[128 Blok]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[128] + Prefill 64 + __dmb()"]
     end
 
     subgraph HW_DMA["DMA & PIO0 Hardware"]
-        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL + Soft-Ramp)"]
+        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL / ASRC Lock + Soft-Ramp)"]
         SIL["g_silence_block (Zero Fallback)"]
         PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
         DMA_AB --> PIO_SM
@@ -100,5 +100,8 @@ flowchart LR
    * Baik antrian paket (`Core 0` $\rightarrow$ `Core 1`) maupun *Ring Buffer* I2S (`Core 1` $\rightarrow$ `DMA_IRQ_0`) menggunakan *counter* monotonik terpisah (`write_count` hanya ditulis oleh *Producer*, `read_count` hanya ditulis oleh *Consumer*) yang dipadukan dengan instruksi *Data Memory Barrier* (`__dmb()`).
 2. **Keamanan Stack Core 1 (`Static SRAM Allocation`):**
    * Seluruh buffer dekode (`g_core1_decoded_i2s32`) dialokasikan secara statis di SRAM global, sehingga stack `Core 1` (`2 KB`) tetap aman dari *stack overflow*.
-3. **Chained Ping-Pong DMA + *Hysteretic PLL* + *Zero-Silence Fallback*:**
-   * Dua kanal DMA (`g_dma_chan_a` dan `g_dma_chan_b`) saling memicu (*chain-to*) secara otomatis di tingkat hardware tanpa jeda siklus clock, dengan *pre-fill* **32 blok** (`16 ms @ 96 kHz` / `32 ms @ 48 kHz`) di tengah *ring buffer* 64-blok serta kontrol PLL *Schmitt-trigger* berhisteresis (`< 16` lambat / `> 48` cepat $\rightarrow$ kembali nominal di `32`). Log CDC `[VU 5.1]` melaporkan `U:` (underrun), `O:` (overrun), dan `Q:` (blok tersimpan). Jika aliran USB dari PC berhenti, ISR DMA otomatis mengarahkan pembacaan ke `g_silence_block` (berisi nol) agar speaker tidak mengeluarkan bunyi *buzz/pop*.
+3. **Chained Ping-Pong DMA + *Hysteretic PLL* / *Closed-Loop Micro-ASRC* + *Zero-Silence Fallback*:**
+   * Dua kanal DMA (`g_dma_chan_a` dan `g_dma_chan_b`) saling memicu (*chain-to*) secara otomatis di tingkat hardware tanpa jeda siklus clock, dengan *pre-fill watermark* **64 blok** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`) di tengah *ring buffer* **128 blok** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`).
+   * **Mode Bit-Perfect (Hysteretic PLL Hardware):** Dengan clock sistem **`147,428571 MHz`** (`div_int = 12` @ 96 kHz, `div_int = 24` @ 48 kHz, baseline `-186 ppm`), ISR DMA menjalankan kontrol PLL *Schmitt-trigger* berhisteresis (`< 24` lambat / `> 104` cepat $\rightarrow$ kembali nominal di `64`). Langkah trim disesuaikan per rate: **`step = 2` pada 48 kHz** (`+139,55 ppm` net, simetris dengan 96 kHz) dan **`step = 1` pada 96 kHz**, menjaga aliran 48 kHz & 96 kHz Bit-Perfect tetap sinkron tanpa overflow maupun *resampler* di PC.
+   * **Mode Desktop (Closed-Loop Micro-ASRC):** RP2350 mengirim laporan tingkat antrean (*feedback packet* + CRC-8) melalui USB Vendor IN (`EP 0x83`) ke PC. Saat `g_host_asrc_active` aktif dan divider PIO berada pada integer murni (`div_frac8 == 0`), PLL hardware mengunci clock tetap dan *polyphase resampler* (`RateResampler6Ch`) di PC menyesuaikan tempo secara halus tanpa memutus aliran.
+   * **Zero-Silence Fallback:** Jika aliran USB dari PC berhenti, ISR DMA otomatis mengarahkan pembacaan ke `g_silence_block` (berisi nol) agar speaker tidak mengeluarkan bunyi *buzz/pop*. Log CDC `[VU 5.1]` melaporkan `U:` (underrun), `O:` (overrun), dan `Q:` (blok tersimpan).

@@ -14,7 +14,9 @@ The native USB hardware on the `RP2350` / `RP2040` family is compliant with **US
 * **`48 kHz / 24-bit 5.1` (Raw):** `48,000 × 6 × 3 Bytes = 864 KB/s` *(Fits comfortably inside USB 1.1 bandwidth)*.
 * **`96 kHz / 24-bit 5.1` (Raw):** `96,000 × 6 × 3 Bytes = 1,728 KB/s` *(Exceeds USB 1.1 bandwidth by 72%)*.
 
-Using our **Adaptive Linear Predictor (`Order-4 / 1 / 2 / 0`) + Wasted-Bits Removal + Escaped Golomb-Rice Codec**, the uncompressed `1,728.0 KB/s` stream is reduced to an average of **`716.1 KB/s` (`41.4%`)** with **100% mathematical bit-exactness (`0 bit error`)** and an ultra-fast unpacking execution time of `< 0.03 ms` on Cortex-M33 `Core 1`. For sustained stability across host *USB 2.0 Transaction Translators* (TT), the PC streamer enforces a **Unified Safe USB 1.1 TT Bandwidth Guard** (`<= 680 KiB/s`: `<= 348 B/pkt @ 96 kHz`, `<= 696 B/pkt @ 48 kHz`) via controlled dynamic right-shifting.
+Using our **Adaptive Linear Predictor (`Order-4 / 1 / 2 / 0`) + Wasted-Bits Removal + Escaped Golomb-Rice Codec**, the uncompressed `1,728.0 KB/s` stream is reduced to an average of **`716.1 KB/s` (`41.4%`)** with **100% mathematical bit-exactness (`0 bit error`)** and an ultra-fast unpacking execution time of `< 0.03 ms` on Cortex-M33 `Core 1`. The exact same lossless codec pipeline handles both **48 kHz** and **96 kHz** streams (distinguished by the header rate flag).
+
+For sustained stability across host *USB 2.0 Transaction Translators* (TT), the PC streamer enforces a **Unified Safe USB 1.1 TT Bandwidth Guard** (`<= 680 KiB/s`: `<= 348 B/pkt @ 96 kHz`, `<= 696 B/pkt @ 48 kHz`): while compressed packets remain within the ceiling, audio streams at **full 24-bit (*bit-exact*)**. When extreme full-scale transients exceed the ceiling, the encoder temporarily steps down resolution in 2-bit increments (`shift_code 1..7`, e.g., `22-bit` or `20-bit`) with **TPDF dither** (MSB Xorshift32) and a **~60 ms hysteresis** (`120 blocks @ 96 kHz` / `60 blocks @ 48 kHz`) before probing back up to **full 24-bit**.
 
 ---
 

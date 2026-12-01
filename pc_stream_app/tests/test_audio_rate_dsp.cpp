@@ -1,3 +1,4 @@
+#include "app_state.h"
 #include "audio_rate_dsp.h"
 #include "lossless_codec.h"
 
@@ -105,13 +106,13 @@ static void TestDecodeInterleavedFormats() {
 
     // 1. IEEE Float 2ch
     float f2[2] = { 0.5f, -0.25f };
-    AudioStreamFormat fmt_f{ SampleFormat::IEEE_FLOAT32, 2, 96000, 32 };
+    AudioStreamFormat fmt_f{ SampleFormat::IEEE_FLOAT32, 2, 96000, 32, 0 };
     EXPECT_TRUE(DecodeInterleavedFrameToFloat6(reinterpret_cast<const uint8_t*>(f2), 0, fmt_f, out), "float decode");
     EXPECT_TRUE(std::fabs(out[0] - 0.5f) < 1e-6f && std::fabs(out[1] + 0.25f) < 1e-6f && out[2] == 0.0f, "float values");
 
     // 2. PCM 16-bit
     int16_t p16[2] = { 16384, -32768 };
-    AudioStreamFormat fmt_16{ SampleFormat::PCM16, 2, 48000, 16 };
+    AudioStreamFormat fmt_16{ SampleFormat::PCM16, 2, 48000, 16, 0 };
     EXPECT_TRUE(DecodeInterleavedFrameToFloat6(reinterpret_cast<const uint8_t*>(p16), 0, fmt_16, out), "pcm16 decode");
     EXPECT_TRUE(std::fabs(out[0] - 0.5f) < 1e-4f && std::fabs(out[1] + 1.0f) < 1e-4f, "pcm16 values");
 
@@ -120,18 +121,18 @@ static void TestDecodeInterleavedFormats() {
         0xFF, 0xFF, 0x7F, // +max (8388607)
         0x00, 0x00, 0x80  // -1.0 (-8388608)
     };
-    AudioStreamFormat fmt_24{ SampleFormat::PCM24_PACKED, 2, 96000, 24 };
+    AudioStreamFormat fmt_24{ SampleFormat::PCM24_PACKED, 2, 96000, 24, 0 };
     EXPECT_TRUE(DecodeInterleavedFrameToFloat6(p24, 0, fmt_24, out), "pcm24 decode");
     EXPECT_TRUE(out[0] > 0.9999f && std::fabs(out[1] + 1.0f) < 1e-6f, "pcm24 values");
 
     // 4. PCM 24-in-32 (4-byte container -> SampleFormat::PCM32)
     int32_t p32[2] = { 1073741824, INT32_MIN };
-    AudioStreamFormat fmt_32{ SampleFormat::PCM32, 2, 96000, 24 };
+    AudioStreamFormat fmt_32{ SampleFormat::PCM32, 2, 96000, 24, 0 };
     EXPECT_TRUE(DecodeInterleavedFrameToFloat6(reinterpret_cast<const uint8_t*>(p32), 0, fmt_32, out), "pcm32 decode");
     EXPECT_TRUE(std::fabs(out[0] - 0.5f) < 1e-6f && std::fabs(out[1] + 1.0f) < 1e-6f, "pcm32 values");
 
     // 5. Unsupported
-    AudioStreamFormat fmt_bad{ SampleFormat::UNSUPPORTED, 2, 48000, 16 };
+    AudioStreamFormat fmt_bad{ SampleFormat::UNSUPPORTED, 2, 48000, 16, 0 };
     EXPECT_TRUE(!DecodeInterleavedFrameToFloat6(p24, 0, fmt_bad, out), "unsupported must return false");
 
     std::printf("[PASS] TestDecodeInterleavedFormats\n");
@@ -447,6 +448,376 @@ static void Test24BitExactRoundTripAnd61Surround() {
     std::printf("[PASS] Test24BitExactRoundTripAnd61Surround\n");
 }
 
+void TestStudioSurroundShaperAnd32TapAlias() {
+    // 1) Verify 32-tap 44.1k->48k suppresses high-frequency alias (>60 dB below fundamental)
+    RateResampler6Ch resampler;
+    resampler.Configure(44100u, 48000u);
+    EXPECT_TRUE(!resampler.IsBypass(), "44.1k->48k should not bypass");
+
+    const uint32_t in_frames = 4410u;
+    std::vector<float> in6(in_frames * 6u, 0.0f);
+    constexpr double kPi = 3.14159265358979323846;
+    const double test_freq = 18000.0;
+    for (uint32_t i = 0; i < in_frames; ++i) {
+        const float s = 0.8f * static_cast<float>(std::sin(2.0 * kPi * test_freq * static_cast<double>(i) / 44100.0));
+        in6[i * 6u + 0u] = s;
+        in6[i * 6u + 1u] = s;
+    }
+
+    std::vector<float> out6;
+    const size_t out_frames = resampler.Process(in6.data(), in_frames, out6);
+    EXPECT_TRUE(out_frames > 4000u, "44.1k->48k output frame count");
+
+    // Measure energy at 18 kHz vs alias image at (44100 - 18000) = 26.1 kHz -> folded in 48k to 21.9 kHz
+    const size_t start = 512u;
+    const size_t count = out_frames - start;
+    double c18 = 0.0, s18 = 0.0, cal = 0.0, sal = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        const double x = static_cast<double>(out6[(start + i) * 6u]);
+        const double ph18 = 2.0 * kPi * 18000.0 * static_cast<double>(i) / 48000.0;
+        const double phal = 2.0 * kPi * 21900.0 * static_cast<double>(i) / 48000.0;
+        c18 += x * std::cos(ph18);
+        s18 += x * std::sin(ph18);
+        cal += x * std::cos(phal);
+        sal += x * std::sin(phal);
+    }
+    const double mag_18k = std::sqrt(c18 * c18 + s18 * s18) / static_cast<double>(count);
+    const double mag_alias = std::sqrt(cal * cal + sal * sal) / static_cast<double>(count);
+    const double rejection_db = 20.0 * std::log10((mag_18k + 1e-12) / (mag_alias + 1e-12));
+    EXPECT_TRUE(rejection_db > 60.0, "32-tap 44.1k->48k alias rejection > 60 dB");
+
+    // 2) Verify StudioSurroundShaper: L/R untouched, LFE attenuates 1 kHz, SL/SR delayed by 15 ms & warm-filtered
+    StudioSurroundShaper shaper;
+    shaper.Configure(48000u);
+
+    double lfe_1k_rms = 0.0;
+    double sr_1k_rms = 0.0;
+    for (int i = 0; i < 4800; ++i) {
+        const float l = 0.7f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / 48000.0));
+        const float r = 0.4f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / 48000.0));
+        float f[6] = {l, r, 0.0f, 0.0f, 0.0f, 0.0f};
+        shaper.ProcessFrame(f);
+        EXPECT_TRUE(std::fabs(f[0] - l) < 1e-6f, "StudioSurroundShaper L untouched");
+        EXPECT_TRUE(std::fabs(f[1] - r) < 1e-6f, "StudioSurroundShaper R untouched");
+        if (i == 4799) {
+            EXPECT_TRUE(std::fabs(f[2] - 0.35f * (l + r)) < 1e-5f, "StudioSurroundShaper C gentle fill");
+        }
+        if (i >= 2400) {
+            lfe_1k_rms += static_cast<double>(f[3]) * static_cast<double>(f[3]);
+            sr_1k_rms += static_cast<double>(f[4]) * static_cast<double>(f[4]);
+        }
+    }
+    lfe_1k_rms = std::sqrt(lfe_1k_rms / 2400.0);
+    sr_1k_rms = std::sqrt(sr_1k_rms / 2400.0);
+    EXPECT_TRUE(lfe_1k_rms < 0.02, "LFE attenuates 1 kHz");
+    EXPECT_TRUE(sr_1k_rms > 0.10, "SL/SR passes 1 kHz ambience");
+
+    // Feed 50 Hz sub-bass tone: LFE should pass strongly
+    shaper.Reset();
+    double lfe_50_rms = 0.0;
+    for (int i = 0; i < 9600; ++i) {
+        const float s = 0.7f * static_cast<float>(std::sin(2.0 * kPi * 50.0 * static_cast<double>(i) / 48000.0));
+        float f[6] = {s, s, 0.0f, 0.0f, 0.0f, 0.0f};
+        shaper.ProcessFrame(f);
+        if (i >= 4800) {
+            lfe_50_rms += static_cast<double>(f[3]) * static_cast<double>(f[3]);
+        }
+    }
+    lfe_50_rms = std::sqrt(lfe_50_rms / 4800.0);
+    EXPECT_TRUE(lfe_50_rms > 0.35, "LFE passes 50 Hz sub-bass");
+
+    // Check 15 ms Haas delay (720 samples @ 48 kHz)
+    shaper.Reset();
+    for (int i = 0; i < 720; ++i) {
+        float f[6] = {(i == 0) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        shaper.ProcessFrame(f);
+        EXPECT_TRUE(std::fabs(f[4]) < 1e-6f, "SL silent before 15 ms Haas delay");
+        EXPECT_TRUE(std::fabs(f[5]) < 1e-6f, "SR silent before 15 ms Haas delay");
+    }
+    float f720[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    shaper.ProcessFrame(f720);
+    EXPECT_TRUE(std::fabs(f720[4]) > 0.01f, "SL outputs after 15 ms Haas delay");
+
+    // 3) Verify StudioSurroundShaper @ 96 kHz stability & 1440-sample Haas delay
+    shaper.Configure(96000u);
+    for (int i = 0; i < 1440; ++i) {
+        float f[6] = {(i == 0) ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        shaper.ProcessFrame(f);
+        EXPECT_TRUE(std::fabs(f[4]) < 1e-6f, "SL silent before 15 ms Haas delay @ 96k");
+    }
+    float f1440[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    shaper.ProcessFrame(f1440);
+    EXPECT_TRUE(std::fabs(f1440[4]) > 0.005f, "SL outputs after 15 ms Haas delay @ 96k");
+
+    // 4) Verify ProcessAllStereoFrame (C = 0.5*(L+R), LFE attenuates 1 kHz, 15 ms Haas delay)
+    shaper.Configure(48000u);
+    double all_lfe_1k = 0.0;
+    for (int i = 0; i < 4800; ++i) {
+        const float l = 0.6f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / 48000.0));
+        const float r = 0.4f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / 48000.0));
+        float f[6] = {l, r, 0.0f, 0.0f, 0.0f, 0.0f};
+        shaper.ProcessAllStereoFrame(f);
+        EXPECT_TRUE(std::fabs(f[0] - l) < 1e-6f, "AllStereo L untouched");
+        EXPECT_TRUE(std::fabs(f[1] - r) < 1e-6f, "AllStereo R untouched");
+        EXPECT_TRUE(std::fabs(f[2] - 0.5f * (l + r)) < 1e-5f, "AllStereo C = 0.5*(L+R)");
+        if (i >= 2400) {
+            all_lfe_1k += static_cast<double>(f[3]) * static_cast<double>(f[3]);
+        }
+    }
+    all_lfe_1k = std::sqrt(all_lfe_1k / 2400.0);
+    EXPECT_TRUE(all_lfe_1k < 0.02, "AllStereo LFE attenuates 1 kHz vocal/treble");
+
+    // 5) Verify ProcessDiscreteComfortFrame (FL/FR/C untouched, LFE 10 Hz subsonic attenuated vs 60 Hz, SL/SR 18 kHz attenuated)
+    shaper.Reset();
+    double lfe_10_rms = 0.0, lfe_60_rms = 0.0, sl_1k_rms = 0.0, sl_18k_rms = 0.0;
+    for (int i = 0; i < 9600; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const float sub10 = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 10.0 * t));
+        const float s1k = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * t));
+        float f[6] = {0.1f, -0.2f, 0.3f, sub10, s1k, s1k};
+        shaper.ProcessDiscreteComfortFrame(f);
+        EXPECT_TRUE(std::fabs(f[0] - 0.1f) < 1e-6f, "DiscreteComfort FL untouched");
+        EXPECT_TRUE(std::fabs(f[1] + 0.2f) < 1e-6f, "DiscreteComfort FR untouched");
+        EXPECT_TRUE(std::fabs(f[2] - 0.3f) < 1e-6f, "DiscreteComfort C untouched");
+        if (i >= 4800) {
+            lfe_10_rms += static_cast<double>(f[3]) * static_cast<double>(f[3]);
+            sl_1k_rms += static_cast<double>(f[4]) * static_cast<double>(f[4]);
+        }
+    }
+    shaper.Reset();
+    for (int i = 0; i < 4800; ++i) {
+        const double t = static_cast<double>(i) / 48000.0;
+        const float sub60 = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 60.0 * t));
+        const float s18k = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 18000.0 * t));
+        float f[6] = {0.0f, 0.0f, 0.0f, sub60, s18k, s18k};
+        shaper.ProcessDiscreteComfortFrame(f);
+        if (i >= 2400) {
+            lfe_60_rms += static_cast<double>(f[3]) * static_cast<double>(f[3]);
+            sl_18k_rms += static_cast<double>(f[4]) * static_cast<double>(f[4]);
+        }
+    }
+    lfe_10_rms = std::sqrt(lfe_10_rms / 4800.0);
+    lfe_60_rms = std::sqrt(lfe_60_rms / 2400.0);
+    sl_1k_rms = std::sqrt(sl_1k_rms / 4800.0);
+    sl_18k_rms = std::sqrt(sl_18k_rms / 2400.0);
+    EXPECT_TRUE(lfe_10_rms < 0.15 && lfe_60_rms > 0.30, "DiscreteComfort LFE 24 Hz HPF attenuates 10 Hz vs 60 Hz");
+    EXPECT_TRUE(sl_18k_rms < sl_1k_rms * 0.55, "DiscreteComfort SL/SR 12 kHz LPF softens 18 kHz vs 1 kHz");
+
+    std::printf("[PASS] TestStudioSurroundShaperAnd32TapAlias (alias_rej=%.1f dB, LFE_50=%.3f, LFE_1k=%.4f)\n",
+                rejection_db, lfe_50_rms, lfe_1k_rms);
+}
+
+void TestMicroAsrcRateTrim() {
+    RateResampler6Ch bypass_resampler;
+    bypass_resampler.Configure(48000u, 48000u, false);
+    EXPECT_TRUE(bypass_resampler.IsBypass(), "micro_asrc=false should bypass 48k->48k");
+
+    constexpr uint32_t kInFrames = 48000u;
+    constexpr double kPi = 3.14159265358979323846;
+    std::vector<float> in6(kInFrames * 6u, 0.0f);
+    for (uint32_t i = 0; i < kInFrames; ++i) {
+        const float s = 0.5f * static_cast<float>(std::sin(2.0 * kPi * 1000.0 * static_cast<double>(i) / 48000.0));
+        in6[i * 6u + 0u] = s;
+        in6[i * 6u + 1u] = s;
+    }
+
+    std::vector<float> out6;
+    RateResampler6Ch asrc_pos;
+    asrc_pos.Configure(48000u, 48000u, true);
+    EXPECT_TRUE(!asrc_pos.IsBypass(), "micro_asrc=true should not bypass 48k->48k");
+    asrc_pos.SetRateTrimPpm(100.0);
+    const size_t out_pos = asrc_pos.Process(in6.data(), kInFrames, out6);
+    // 48000 * (1 + 100e-6) = 48004.8 minus filter lookahead (~16 frames)
+    EXPECT_TRUE(std::abs(static_cast<int>(out_pos) - 47989) <= 2, "+100 ppm produces +4.8 extra frames");
+
+    double rms = 0.0;
+    const size_t start = 1000u;
+    for (size_t i = start; i < out_pos; ++i) {
+        const double v = static_cast<double>(out6[i * 6u]);
+        rms += v * v;
+    }
+    rms = std::sqrt(rms / static_cast<double>(out_pos - start));
+    const double expected_rms = 0.5 / std::sqrt(2.0);
+    EXPECT_TRUE(std::fabs(rms - expected_rms) / expected_rms < 0.02, "Micro-ASRC 1 kHz sine RMS within 2%");
+
+    RateResampler6Ch asrc_neg;
+    asrc_neg.Configure(48000u, 48000u, true);
+    asrc_neg.SetRateTrimPpm(-100.0);
+    const size_t out_neg = asrc_neg.Process(in6.data(), kInFrames, out6);
+    EXPECT_TRUE(std::abs(static_cast<int>(out_neg) - 47979) <= 2, "-100 ppm produces -4.8 fewer frames");
+    EXPECT_TRUE(static_cast<int>(out_pos) - static_cast<int>(out_neg) >= 8, "+100 vs -100 ppm delta >= 8 frames");
+
+    // Verify 2-channel fast path matches L/R of 6-channel while zeroing ch 2..5
+    RateResampler6Ch asrc_2ch;
+    asrc_2ch.Configure(48000u, 48000u, true);
+    asrc_2ch.SetRateTrimPpm(100.0);
+    std::vector<float> out_ref6, out_fast2;
+    asrc_pos.Reset();
+    asrc_pos.SetRateTrimPpm(100.0);
+    const size_t n_ref6 = asrc_pos.Process(in6.data(), 1024u, out_ref6, 6u);
+    const size_t n_fast2 = asrc_2ch.Process(in6.data(), 1024u, out_fast2, 2u);
+    EXPECT_TRUE(n_ref6 == n_fast2 && n_fast2 > 900u, "2-ch fast path matches 6-ch frame count");
+    for (size_t i = 0; i < n_fast2; ++i) {
+        EXPECT_TRUE(std::fabs(out_fast2[i * 6u + 0u] - out_ref6[i * 6u + 0u]) < 1e-6f, "2-ch L exact");
+        EXPECT_TRUE(std::fabs(out_fast2[i * 6u + 1u] - out_ref6[i * 6u + 1u]) < 1e-6f, "2-ch R exact");
+        EXPECT_TRUE(out_fast2[i * 6u + 2u] == 0.0f && out_fast2[i * 6u + 3u] == 0.0f &&
+                    out_fast2[i * 6u + 4u] == 0.0f && out_fast2[i * 6u + 5u] == 0.0f, "2-ch zeros ch 2..5");
+    }
+
+    std::printf("[PASS] TestMicroAsrcRateTrim (out_pos=%zu, out_neg=%zu, rms=%.4f)\n",
+                out_pos, out_neg, rms);
+}
+
+static void TestBitDepthQuantizerAndCodecRoundTrip() {
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(24) == 0u, "24-bit -> shift_code 0");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(22) == 1u, "22-bit -> shift_code 1");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(16) == 4u, "16-bit -> shift_code 4");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(15) == 4u, "15-bit -> shift_code 4");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(10) == 7u, "10-bit -> shift_code 7");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(8) == 7u, "8-bit -> shift_code 7");
+    EXPECT_TRUE(ComputeExperimentCodecShiftCode(1) == 7u, "1-bit -> shift_code 7");
+
+    constexpr size_t kSamples = HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS;
+    int32_t src_pcm[kSamples];
+    int32_t quant_pcm[kSamples];
+    int32_t dec_pcm[kSamples];
+    uint8_t pkt[HT306_MAX_PACKET_BYTES];
+
+    constexpr double kPi = 3.14159265358979323846;
+    for (size_t f = 0; f < HT306_SUBFRAME_SAMPLES; ++f) {
+        for (size_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
+            const float val = (f < 4u)
+                ? 0.0f
+                : 0.75f * static_cast<float>(std::sin(2.0 * kPi * (440.0 + ch * 110.0) * static_cast<double>(f) / 96000.0));
+            src_pcm[f * HT306_NUM_CHANNELS + ch] = FloatToInt24Safe(val);
+        }
+    }
+
+    uint32_t rng = 0xCAFEBABEu;
+    for (int bits = 24; bits >= 1; --bits) {
+        for (int dither_mode = 0; dither_mode <= 1; ++dither_mode) {
+            const bool use_dither = (dither_mode == 1);
+            QuantizePcm24Block(src_pcm, quant_pcm, kSamples, bits, use_dither, rng);
+
+            // Silence frames (f < 4) must remain exact 0 regardless of bit depth/dither
+            for (size_t i = 0; i < 4u * HT306_NUM_CHANNELS; ++i) {
+                EXPECT_TRUE(quant_pcm[i] == 0, "Silence sample must stay 0 after quantization");
+            }
+
+            const uint8_t sc = ComputeExperimentCodecShiftCode(bits);
+            const uint8_t flags = static_cast<uint8_t>(
+                HT306_FLAG_BITDEPTH_24 | HT306_FLAG_RATE_96KHZ | HT306_FLAG_ENCODE_SHIFT(sc));
+            size_t enc_len = 0;
+            HT306_CodecStatus_t st = ht306_lossless_encode_frame_flags(
+                quant_pcm,
+                HT306_SUBFRAME_SAMPLES,
+                static_cast<uint8_t>(bits),
+                flags,
+                pkt,
+                sizeof(pkt),
+                &enc_len
+            );
+            EXPECT_TRUE(st == HT306_CODEC_OK && enc_len > 0 && enc_len <= HT306_MAX_PACKET_BYTES,
+                        "Quantized packet must encode cleanly");
+
+            uint8_t decoded_frames = 0;
+            HT306_CodecStatus_t dec_st = ht306_lossless_decode_frame_ex(
+                pkt,
+                enc_len,
+                dec_pcm,
+                nullptr,
+                HT306_SUBFRAME_SAMPLES,
+                &decoded_frames
+            );
+            EXPECT_TRUE(dec_st == HT306_CODEC_OK && decoded_frames == HT306_SUBFRAME_SAMPLES,
+                        "Quantized packet must decode cleanly");
+            EXPECT_TRUE(std::memcmp(quant_pcm, dec_pcm, sizeof(quant_pcm)) == 0,
+                        "Decoded PCM must match quantized 24..1 bit PCM bit-for-bit");
+        }
+    }
+
+    std::printf("[PASS] TestBitDepthQuantizerAndCodecRoundTrip (24 -> 1 bit, dither ON/OFF bit-exact)\n");
+}
+
+static void TestOutputTopologyAndTimeAlignment() {
+    // 1. Topology 2.0 fold-down & zeroing of C/LFE/SL/SR
+    float ch20[6] = { 0.2f, -0.1f, 0.4f, 0.5f, 0.2f, -0.2f };
+    ApplyOutputTopology(ch20, ht306::OutputTopology::TOPO_2_0);
+    EXPECT_TRUE(ch20[2] == 0.0f && ch20[3] == 0.0f && ch20[4] == 0.0f && ch20[5] == 0.0f,
+                "2.0 topology must zero C/LFE/SL/SR");
+    EXPECT_TRUE(std::fabs(ch20[0] - (0.2f + 0.4f * 0.70710678f + 0.2f * 0.70710678f)) < 1e-5f,
+                "2.0 topology folds C and SL cleanly into FL");
+
+    // 2. Topology 3.1 keeps C & LFE, folds surrounds into FL/FR
+    float ch31[6] = { 0.0f, 0.0f, 0.3f, 0.25f, 0.4f, 0.4f };
+    ApplyOutputTopology(ch31, ht306::OutputTopology::TOPO_3_1);
+    EXPECT_TRUE(std::fabs(ch31[2] - 0.3f) < 1e-6f && std::fabs(ch31[3] - 0.25f) < 1e-6f,
+                "3.1 topology preserves C and LFE");
+    EXPECT_TRUE(ch31[4] == 0.0f && ch31[5] == 0.0f && ch31[0] > 0.25f && ch31[1] > 0.25f,
+                "3.1 topology zeroes surrounds and folds into FL/FR");
+
+    // 3. Time-alignment OFF forces 0.0 ms regardless of speaker distances
+    ht306::AudioDspSettings s;
+    s.speaker_distances_m[0] = 1.0f;
+    s.speaker_distances_m[1] = 4.43f;
+    s.time_alignment_enabled = false;
+    float d_off[6] = {};
+    ComputeTimeAlignmentDelaysMs(s, d_off);
+    for (int i = 0; i < 6; ++i) {
+        EXPECT_TRUE(d_off[i] == 0.0f, "time_alignment_enabled=false yields 0.0 ms");
+    }
+
+    // 4. Time-alignment ON computes 343 m/s delta across active topology channels only
+    s.time_alignment_enabled = true;
+    s.output_topology = ht306::OutputTopology::TOPO_2_0;
+    s.speaker_distances_m[4] = 8.0f; // inactive in 2.0, must not pull max_dist
+    float d_on[6] = {};
+    ComputeTimeAlignmentDelaysMs(s, d_on);
+    EXPECT_TRUE(std::fabs(d_on[0] - 10.0f) < 0.05f && d_on[1] == 0.0f && d_on[4] == 0.0f,
+                "time_alignment_enabled=true aligns active 2.0 speakers accurately");
+
+    std::printf("[PASS] TestOutputTopologyAndTimeAlignment\n");
+}
+
+void TestAppStateLogging() {
+    ht306::AppState st;
+    const auto init_logs = st.GetRecentLogsSnapshot(100);
+    EXPECT_TRUE(init_logs.size() == 1u && init_logs[0].seq == 1u, "Startup AppState initializes with seq=1");
+
+    st.AddLog(ht306::LogLevel::LOG_DEBUG, "CDC", "Routine telemetry debug sample");
+    st.AddLog(ht306::LogLevel::LOG_WARN, "WinUSB", "Transient timeout");
+    st.AddLog(ht306::LogLevel::LOG_WARN, "WinUSB", "Transient timeout");
+    st.AddLog(ht306::LogLevel::LOG_WARN, "WinUSB", "Transient timeout");
+
+    auto logs = st.GetRecentLogsSnapshot(100);
+    EXPECT_TRUE(logs.size() == 3u, "Identical consecutive warnings collapse into single entry");
+    EXPECT_TRUE(logs.back().repeat_count == 3u, "Collapsed warning tracks repeat_count=3");
+    EXPECT_TRUE(!st.ConsumeUrgentDiskFlush(), "LOG_WARN does not trigger urgent disk flush");
+
+    st.AddLog(ht306::LogLevel::LOG_ERROR, "WASAPI", "Stream lost");
+    EXPECT_TRUE(st.ConsumeUrgentDiskFlush(), "LOG_ERROR flags urgent disk flush");
+
+    // Live [VU 5.1] updates dedicated strip without flooding event buffer when record_vu_in_log=false
+    const size_t before_vu_len = st.GetRecentLogsSnapshot(100).size();
+    st.UpdateLiveVuSerial("[VU 5.1] FL:[####..] FR:[####..]");
+    EXPECT_TRUE(st.GetLiveVuSerialSnapshot() == "[VU 5.1] FL:[####..] FR:[####..]", "Live VU strip updated");
+    EXPECT_TRUE(st.GetRecentLogsSnapshot(100).size() == before_vu_len, "Live VU does not pollute event log by default");
+
+    // Opt-in recording of VU stream routes cleanly as LOG_DEBUG under CDC_VU
+    st.record_vu_in_log.store(true);
+    st.UpdateLiveVuSerial("[VU 5.1] FL:[######] FR:[######]");
+    auto after_opt_in = st.GetRecentLogsSnapshot(100);
+    EXPECT_TRUE(after_opt_in.size() == before_vu_len + 1u &&
+                after_opt_in.back().level == ht306::LogLevel::LOG_DEBUG &&
+                after_opt_in.back().subsystem == "CDC_VU",
+                "Opt-in VU logging records LOG_DEBUG under CDC_VU");
+
+    auto drained = st.DrainPendingDiskLogLines();
+    EXPECT_TRUE(drained.size() >= 4u && st.DrainPendingDiskLogLines().empty(), "Pending disk log queue drains cleanly");
+
+    std::printf("[PASS] TestAppStateLogging\n");
+}
+
 int main() {
     TestResolveTargetSampleRate();
     TestFloatToInt32Safe();
@@ -458,6 +829,11 @@ int main() {
     TestEncode24BitWhiteNoiseVerbatim();
     TestHoistedDecode8ChAndDownmixLinear();
     Test24BitExactRoundTripAnd61Surround();
+    TestStudioSurroundShaperAnd32TapAlias();
+    TestMicroAsrcRateTrim();
+    TestBitDepthQuantizerAndCodecRoundTrip();
+    TestOutputTopologyAndTimeAlignment();
+    TestAppStateLogging();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED: %d assertions failed\n", g_failures);

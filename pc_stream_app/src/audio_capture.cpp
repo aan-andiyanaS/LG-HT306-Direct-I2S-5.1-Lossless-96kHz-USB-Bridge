@@ -1,6 +1,7 @@
 #include "audio_capture.h"
 #include "audio_policy_manager.h"
 #include "lossless_codec.h"
+#include "ht306_usb.h"
 #include <avrt.h>
 #include <endpointvolume.h>
 #include <ks.h>
@@ -13,15 +14,6 @@
 #include <vector>
 #include <cstdint>
 
-#ifndef AUDCLNT_E_DEVICE_INVALIDATED
-#define AUDCLNT_E_DEVICE_INVALIDATED static_cast<HRESULT>(0x88890004L)
-#endif
-#ifndef AUDCLNT_E_DEVICE_IN_USE
-#define AUDCLNT_E_DEVICE_IN_USE static_cast<HRESULT>(0x8889000AL)
-#endif
-#ifndef AUDCLNT_E_ENDPOINT_CREATE_FAILED
-#define AUDCLNT_E_ENDPOINT_CREATE_FAILED static_cast<HRESULT>(0x8889000FL)
-#endif
 #ifndef KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
 static const GUID KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_CAP_GUID = {
     0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
@@ -188,9 +180,6 @@ bool InitializeWasapiClient(
 AudioCapture::AudioCapture(AppState& state, usb::UsbTransport& transport)
     : m_state(state), m_transport(transport) {
     m_stop_event = CreateEvent(NULL, TRUE, FALSE, NULL);
-    for (int c = 0; c < 6; ++c) {
-        m_smoothed_gain[c] = 1.0f;
-    }
 }
 
 AudioCapture::~AudioCapture() {
@@ -330,8 +319,26 @@ float AudioCapture::GenerateTestSample(uint32_t mix_rate, float amp) {
             m_chirp_t = 0.0f;
         }
         return std::sin(m_chirp_phase) * amp;
+    } else if (sig_type == 3) {
+        // Dual-Tone IMD (60 Hz + 7 kHz, 4:1 amplitude ratio)
+        m_sine_phase += (two_pi * 60.0f) / static_cast<float>(mix_rate);
+        if (m_sine_phase >= two_pi) {
+            m_sine_phase = std::fmod(m_sine_phase, two_pi);
+        }
+        m_tone2_phase += (two_pi * 7000.0f) / static_cast<float>(mix_rate);
+        if (m_tone2_phase >= two_pi) {
+            m_tone2_phase = std::fmod(m_tone2_phase, two_pi);
+        }
+        return (0.8f * std::sin(m_sine_phase) + 0.2f * std::sin(m_tone2_phase)) * amp;
+    } else if (sig_type == 4) {
+        // Unipolar positive polarity pulse (2 Hz repetition, smooth half-sine 40 ms pulse)
+        m_sine_phase += 2.0f / static_cast<float>(mix_rate);
+        if (m_sine_phase >= 1.0f) {
+            m_sine_phase -= std::floor(m_sine_phase);
+        }
+        return (m_sine_phase < 0.08f) ? (std::sin((two_pi * 0.5f) * (m_sine_phase / 0.08f)) * amp) : 0.0f;
     } else {
-        m_sine_phase += (two_pi * 1000.0f) / (float)mix_rate;
+        m_sine_phase += (two_pi * 1000.0f) / static_cast<float>(mix_rate);
         if (m_sine_phase >= two_pi) {
             m_sine_phase = std::fmod(m_sine_phase, two_pi);
         }
@@ -347,21 +354,16 @@ void AudioCapture::NormalizeChannelsTo6Ch(
     float downmix_lin,
     const AudioDspSettings& settings
 ) const {
-    ChannelRoutingMode mode = ChannelRoutingMode::DISCRETE_1TO1;
-    switch (settings.routing_preset) {
-        case RoutingPreset::STEREO_UPMIX: mode = ChannelRoutingMode::STEREO_UPMIX; break;
-        case RoutingPreset::DOWNMIX_71:   mode = ChannelRoutingMode::DOWNMIX_71;   break;
-        case RoutingPreset::DUAL_MONO:    mode = ChannelRoutingMode::DUAL_MONO;    break;
-        case RoutingPreset::DISCRETE_1TO1:
-        default:                          mode = ChannelRoutingMode::DISCRETE_1TO1; break;
-    }
+    // STEREO_UPMIX and DUAL_MONO are synthesized by StudioSurroundShaper after resampling;
+    // extract discrete L/R here so we avoid redundant upmix math and can run the 2-ch resampler path.
+    (void)settings;
     NormalizeChannelsTo6ChLinear(
         src8,
         dst6,
         in_channels,
         channel_mask,
         downmix_lin,
-        mode,
+        ChannelRoutingMode::DISCRETE_1TO1,
         settings.bit_perfect_mode
     );
 }
@@ -385,8 +387,6 @@ void AudioCapture::FlushUsbBatch(
     }
 
     if (ok) {
-        m_state.telemetry.total_frames.fetch_add(static_cast<uint64_t>(batch_pkts) * 48u);
-        m_state.telemetry.total_packets.fetch_add(batch_pkts);
         if (batch_pkts > 0u && output_rate > 0u) {
             float avg_pkt_bytes = static_cast<float>(batch_bytes) / static_cast<float>(batch_pkts);
             m_state.telemetry.throughput_kbs.store(
@@ -411,6 +411,7 @@ void AudioCapture::EmitProcessedFrames6Ch(
     bool is_sweep,
     bool allow_silence_gate,
     const AudioDspSettings& settings,
+    uint64_t settings_rev,
     std::vector<int32_t>& pcm6ch_block,
     int& frame_in_block,
     std::vector<uint8_t>& usb_packet,
@@ -430,28 +431,81 @@ void AudioCapture::EmitProcessedFrames6Ch(
 
     const bool bit_perfect = settings.bit_perfect_mode;
     bool bit_perfect_settled = bit_perfect;
-    float target_gain[6];
-    if (bit_perfect) {
-        for (int c = 0; c < 6; ++c) {
-            target_gain[c] = 1.0f;
-            if (std::fabs(m_smoothed_gain[c] - 1.0f) > 1e-4f) {
-                bit_perfect_settled = false;
+    if (!is_sweep) {
+        if (bit_perfect) {
+            for (int c = 0; c < 6; ++c) {
+                if (std::fabs(m_smoothed_gain[c] - 1.0f) > 1e-4f) {
+                    bit_perfect_settled = false;
+                    break;
+                }
             }
-        }
-    } else {
-        float master_db = (std::clamp)(settings.master_volume_db, -60.0f, 6.0f);
-        float master_lin = std::pow(10.0f, master_db / 20.0f);
-        for (int c = 0; c < 6; ++c) {
-            target_gain[c] = master_lin * std::pow(10.0f, settings.trims[c] / 20.0f);
+        } else {
+            if (settings_rev != m_cached_gain_rev) {
+                m_cached_gain_rev = settings_rev;
+                const float master_db = (std::clamp)(settings.master_volume_db, -60.0f, 6.0f);
+                const float master_lin = std::pow(10.0f, master_db / 20.0f);
+                m_cached_any_solo = false;
+                for (int c = 0; c < 6; ++c) {
+                    m_cached_target_gain[c] = master_lin * std::pow(10.0f, settings.trims[c] / 20.0f);
+                    if (settings.solos[c]) {
+                        m_cached_any_solo = true;
+                    }
+                }
+            }
         }
     }
 
-    bool any_solo = false;
+    float align_delays_ms[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    if (!is_sweep) {
+        ComputeTimeAlignmentDelaysMs(settings, align_delays_ms);
+    }
     for (int c = 0; c < 6; ++c) {
-        if (settings.solos[c]) {
-            any_solo = true;
-            break;
+        const float delay_ms = align_delays_ms[c];
+        const size_t target_ch_frames =
+            (!is_sweep && !bit_perfect && delay_ms > 0.05f)
+                ? static_cast<size_t>(std::lround((static_cast<double>(output_rate) * delay_ms) / 1000.0))
+                : 0u;
+        if (target_ch_frames != m_ch_delay_frames[c] || output_rate != m_ch_delay_rate) {
+            m_ch_delay_frames[c] = target_ch_frames;
+            m_ch_delay_pos[c] = 0u;
+            if (target_ch_frames == 0u) {
+                m_ch_delay_buf[c].clear();
+            } else {
+                m_ch_delay_buf[c].assign(target_ch_frames, 0.0f);
+            }
         }
+    }
+    m_ch_delay_rate = output_rate;
+
+    const size_t target_delay_frames =
+        (!is_sweep && !bit_perfect && settings.lip_sync_delay_ms > 0)
+            ? (static_cast<size_t>(output_rate) * static_cast<size_t>((std::clamp)(settings.lip_sync_delay_ms, 0, 200))) / 1000u
+            : 0u;
+    if (target_delay_frames != m_lipsync_delay_frames || output_rate != m_lipsync_rate) {
+        m_lipsync_delay_frames = target_delay_frames;
+        m_lipsync_rate = output_rate;
+        m_lipsync_pos = 0u;
+        if (target_delay_frames == 0u) {
+            m_lipsync_buf.clear();
+        } else {
+            m_lipsync_buf.assign(target_delay_frames * 6u, 0.0f);
+        }
+    }
+
+    m_surround_shaper.Configure(output_rate);
+    int shaper_mode = 0;
+    if (!is_sweep && !bit_perfect) {
+        if (settings.routing_preset == RoutingPreset::STEREO_UPMIX) {
+            shaper_mode = 1;
+        } else if (settings.routing_preset == RoutingPreset::DUAL_MONO) {
+            shaper_mode = 2;
+        } else {
+            shaper_mode = 3;
+        }
+    }
+    if (shaper_mode != m_last_shaper_mode) {
+        m_surround_shaper.Reset();
+        m_last_shaper_mode = shaper_mode;
     }
 
     const uint32_t silence_limit = ((output_rate / 48u) * 6u) / 10u; // ~600 ms
@@ -462,7 +516,8 @@ void AudioCapture::EmitProcessedFrames6Ch(
 
         if (is_sweep) {
             for (int c = 0; c < 6; ++c) {
-                routed[c] = in6[c];
+                const int src_idx = bit_perfect ? c : (std::clamp)(settings.routing_map[c], 0, 5);
+                routed[c] = ChannelActiveInTopology(settings.output_topology, c) ? in6[src_idx] : 0.0f;
             }
         } else if (bit_perfect) {
             if (bit_perfect_settled) {
@@ -485,28 +540,85 @@ void AudioCapture::EmitProcessedFrames6Ch(
                 }
             }
         } else {
+            float shaped6[6];
+            if (shaper_mode == 1) {
+                shaped6[0] = in6[0];
+                shaped6[1] = in6[1];
+                m_surround_shaper.ProcessFrame(shaped6);
+                for (int c = 0; c < 6; ++c) {
+                    int src_idx = (std::clamp)(settings.routing_map[c], 0, 5);
+                    routed[c] = shaped6[src_idx];
+                }
+            } else if (shaper_mode == 2) {
+                shaped6[0] = in6[0];
+                shaped6[1] = in6[1];
+                m_surround_shaper.ProcessAllStereoFrame(shaped6);
+                for (int c = 0; c < 6; ++c) {
+                    int src_idx = (std::clamp)(settings.routing_map[c], 0, 5);
+                    routed[c] = shaped6[src_idx];
+                }
+            } else {
+                for (int c = 0; c < 6; ++c) {
+                    int src_idx = (std::clamp)(settings.routing_map[c], 0, 5);
+                    shaped6[c] = in6[src_idx];
+                }
+                m_surround_shaper.ProcessDiscreteComfortFrame(shaped6);
+                for (int c = 0; c < 6; ++c) {
+                    routed[c] = shaped6[c];
+                }
+            }
             for (int c = 0; c < 6; ++c) {
-                int src_idx = (std::clamp)(settings.routing_map[c], 0, 5);
-                float val = in6[src_idx];
+                float val = routed[c];
                 if (settings.phase_inverts[c]) {
                     val = -val;
                 }
-                m_smoothed_gain[c] += 0.005f * (target_gain[c] - m_smoothed_gain[c]);
-                routed[c] = val * m_smoothed_gain[c];
-            }
-        }
-
-        if (!is_sweep) {
-            for (int c = 0; c < 6; ++c) {
+                m_smoothed_gain[c] += 0.005f * (m_cached_target_gain[c] - m_smoothed_gain[c]);
+                val *= m_smoothed_gain[c];
                 if (settings.mute_master || settings.mutes[c] ||
-                    (any_solo && !settings.solos[c])) {
-                    routed[c] = 0.0f;
+                    (m_cached_any_solo && !settings.solos[c])) {
+                    val = 0.0f;
                 }
+                routed[c] = val;
             }
-            if (settings.limiter_enabled && !bit_perfect) {
+            ApplyOutputTopology(routed, settings.output_topology);
+            if (settings.limiter_enabled) {
                 for (int c = 0; c < 6; ++c) {
                     routed[c] = ApplySoftLimiter(routed[c]);
                 }
+            }
+        }
+
+        if (!is_sweep && bit_perfect) {
+            for (int c = 0; c < 6; ++c) {
+                if (settings.mute_master || settings.mutes[c]) {
+                    routed[c] = 0.0f;
+                }
+            }
+        }
+
+        for (int c = 0; c < 6; ++c) {
+            if (m_ch_delay_frames[c] > 0u) {
+                float& slot = m_ch_delay_buf[c][m_ch_delay_pos[c]];
+                float delayed = slot;
+                slot = routed[c];
+                routed[c] = delayed;
+                m_ch_delay_pos[c]++;
+                if (m_ch_delay_pos[c] >= m_ch_delay_frames[c]) {
+                    m_ch_delay_pos[c] = 0u;
+                }
+            }
+        }
+
+        if (m_lipsync_delay_frames > 0u) {
+            float* delay_slot = &m_lipsync_buf[m_lipsync_pos * 6u];
+            for (int c = 0; c < 6; ++c) {
+                float delayed = delay_slot[c];
+                delay_slot[c] = routed[c];
+                routed[c] = delayed;
+            }
+            m_lipsync_pos++;
+            if (m_lipsync_pos >= m_lipsync_delay_frames) {
+                m_lipsync_pos = 0u;
             }
         }
 
@@ -537,10 +649,19 @@ void AudioCapture::EmitProcessedFrames6Ch(
                 m_silent_blocks_streak = 0;
             }
 
+            const bool exp_active = (!bit_perfect && settings.experiment_mode);
+            const uint32_t exp_target_bits = static_cast<uint32_t>((std::clamp)(settings.experiment_bit_depth, 1, 24));
+
             if (allow_silence_gate && !is_sweep && m_silent_blocks_streak > silence_limit) {
                 // Flush any already-batched subframes before entering silence standby
                 FlushUsbBatch(usb_batch, usb_batch_packets, output_rate);
+                m_active_shift_code = 0u;
+                m_shift_hold_blocks = 0u;
+                m_asrc_integrator = 0.0;
+                m_asrc_ppm = 0.0;
+                m_resampler.SetRateTrimPpm(0.0);
                 m_state.telemetry.throughput_kbs.store(0.0f);
+                m_state.telemetry.bit_depth.store(exp_active ? exp_target_bits : 24u);
                 continue;
             }
 
@@ -550,37 +671,148 @@ void AudioCapture::EmitProcessedFrames6Ch(
                 enc_flags |= HT306_FLAG_RATE_96KHZ;
             }
 
-            HT306_CodecStatus_t st = ht306_lossless_encode_frame_flags(
-                pcm6ch_block.data(),
-                48,
-                m_seq,
-                enc_flags,
-                usb_packet.data(),
-                HT306_MAX_PACKET_BYTES,
-                &enc_len
-            );
-
+            HT306_CodecStatus_t st = HT306_CODEC_OK;
+            uint32_t effective_bits = 24u;
             // Unified safe USB 1.1 TT ceiling (~680 KiB/s): <= 348 B @ 96 kHz, <= 696 B @ 48 kHz
             const size_t max_safe_pkt_bytes = (output_rate >= 88200u) ? 348u : 696u;
-            if (st == HT306_CODEC_OK && enc_len > max_safe_pkt_bytes) {
-                static constexpr uint8_t kShiftFallback[] = { 1u, 2u, 3u, 4u, 5u, 6u, 7u };
-                for (uint8_t sc : kShiftFallback) {
-                    size_t retry_len = 0;
-                    uint8_t retry_flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(sc));
-                    if (ht306_lossless_encode_frame_flags(
+
+            if (exp_active) {
+                m_active_shift_code = 0u;
+                m_shift_hold_blocks = 0u;
+                effective_bits = exp_target_bits;
+                uint8_t codec_sc = ComputeExperimentCodecShiftCode(static_cast<int>(exp_target_bits));
+                const uint8_t flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(codec_sc));
+                const int32_t* src_pcm = pcm6ch_block.data();
+                if (exp_target_bits < 24u) {
+                    m_dithered_block.resize(pcm6ch_block.size());
+                    QuantizePcm24Block(
+                        pcm6ch_block.data(),
+                        m_dithered_block.data(),
+                        pcm6ch_block.size(),
+                        static_cast<int>(exp_target_bits),
+                        settings.experiment_dither,
+                        m_dither_rng
+                    );
+                    src_pcm = m_dithered_block.data();
+                }
+                st = ht306_lossless_encode_frame_flags(
+                    src_pcm,
+                    48,
+                    m_seq,
+                    flags,
+                    usb_packet.data(),
+                    HT306_MAX_PACKET_BYTES,
+                    &enc_len
+                );
+                if (exp_target_bits >= 17u && st == HT306_CODEC_OK && enc_len > max_safe_pkt_bytes) {
+                    for (uint8_t sc = static_cast<uint8_t>(codec_sc + 1u); sc <= 7u; ++sc) {
+                        const int retry_bits = 24 - static_cast<int>(sc) * 2;
+                        m_dithered_block.resize(pcm6ch_block.size());
+                        QuantizePcm24Block(
                             pcm6ch_block.data(),
-                            48,
-                            m_seq,
-                            retry_flags,
-                            usb_packet.data(),
-                            HT306_MAX_PACKET_BYTES,
-                            &retry_len) == HT306_CODEC_OK) {
-                        enc_len = retry_len;
-                        if (enc_len <= max_safe_pkt_bytes) {
-                            break;
+                            m_dithered_block.data(),
+                            pcm6ch_block.size(),
+                            retry_bits,
+                            settings.experiment_dither,
+                            m_dither_rng
+                        );
+                        size_t retry_len = 0;
+                        const uint8_t r_flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(sc));
+                        if (ht306_lossless_encode_frame_flags(
+                                m_dithered_block.data(), 48, m_seq, r_flags,
+                                usb_packet.data(), HT306_MAX_PACKET_BYTES, &retry_len) == HT306_CODEC_OK) {
+                            enc_len = retry_len;
+                            effective_bits = static_cast<uint32_t>(retry_bits);
+                            if (enc_len <= max_safe_pkt_bytes) {
+                                break;
+                            }
                         }
                     }
                 }
+            } else {
+                auto encode_with_shift = [&](uint8_t sc, size_t& out_len) -> HT306_CodecStatus_t {
+                    const int32_t* src_pcm = pcm6ch_block.data();
+                    uint8_t flags = enc_flags;
+                    if (sc > 0u) {
+                        flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(sc));
+                        const uint32_t shift_bits = static_cast<uint32_t>(sc) * 2u;
+                        m_dithered_block.resize(pcm6ch_block.size());
+                        for (size_t i = 0; i < pcm6ch_block.size(); ++i) {
+                            if (pcm6ch_block[i] == 0) {
+                                m_dithered_block[i] = 0;
+                                continue;
+                            }
+                            const int32_t dither = NextTpdfDither(m_dither_rng, shift_bits);
+                            m_dithered_block[i] = (std::clamp)(pcm6ch_block[i] + dither, -8388608, 8388607);
+                        }
+                        src_pcm = m_dithered_block.data();
+                    }
+                    return ht306_lossless_encode_frame_flags(
+                        src_pcm,
+                        48,
+                        m_seq,
+                        flags,
+                        usb_packet.data(),
+                        HT306_MAX_PACKET_BYTES,
+                        &out_len
+                    );
+                };
+
+                // Adaptive USB floor headroom with ~60 ms hysteresis + TPDF dither
+                const uint32_t hold_blocks = (output_rate >= 88200u) ? 120u : 60u;
+
+                uint8_t chosen_sc = m_active_shift_code;
+                bool probed_step_down = false;
+
+                if (m_active_shift_code > 0u && m_shift_hold_blocks == 0u) {
+                    // Probe lower shift_code FIRST (max 2 encodes even on rejection, never 3)
+                    const uint8_t lower_sc = static_cast<uint8_t>(m_active_shift_code - 1u);
+                    size_t lower_len = 0;
+                    if (encode_with_shift(lower_sc, lower_len) == HT306_CODEC_OK &&
+                        lower_len <= max_safe_pkt_bytes) {
+                        enc_len = lower_len;
+                        chosen_sc = lower_sc;
+                        m_active_shift_code = lower_sc;
+                        m_shift_hold_blocks = (lower_sc > 0u) ? hold_blocks : 0u;
+                        probed_step_down = true;
+                    }
+                }
+
+                if (!probed_step_down) {
+                    st = encode_with_shift(chosen_sc, enc_len);
+                    if (st == HT306_CODEC_OK && enc_len > max_safe_pkt_bytes) {
+                        const uint8_t actual_sc = static_cast<uint8_t>(
+                            (usb_packet[5] & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
+                        const uint8_t start_sc = static_cast<uint8_t>((std::max)(chosen_sc, actual_sc) + 1u);
+                        for (uint8_t sc = start_sc; sc <= 7u; ++sc) {
+                            size_t retry_len = 0;
+                            HT306_CodecStatus_t retry_st = encode_with_shift(sc, retry_len);
+                            st = retry_st;
+                            if (retry_st == HT306_CODEC_OK) {
+                                enc_len = retry_len;
+                                chosen_sc = sc;
+                                if (enc_len <= max_safe_pkt_bytes) {
+                                    break;
+                                }
+                            }
+                        }
+                        m_active_shift_code = chosen_sc;
+                        m_shift_hold_blocks = hold_blocks;
+                    } else if (st == HT306_CODEC_OK && m_active_shift_code > 0u) {
+                        if (m_shift_hold_blocks > 0u) {
+                            m_shift_hold_blocks--;
+                        } else {
+                            m_shift_hold_blocks = hold_blocks / 2u;
+                        }
+                    }
+                }
+                effective_bits = 24u - (static_cast<uint32_t>(chosen_sc) * 2u);
+            }
+            m_state.telemetry.bit_depth.store(effective_bits);
+            if (st == HT306_CODEC_OK && enc_len > 0) {
+                m_state.telemetry.codec_compression_pct.store(
+                    (static_cast<float>(enc_len) / 864.0f) * 100.0f
+                );
             }
             m_seq++;
 
@@ -630,6 +862,33 @@ void AudioCapture::PumpSweepIfActive(
         return;
     }
 
+    uint64_t settings_rev = 0;
+    AudioDspSettings settings_snap = m_state.GetAudioDspSettingsSnapshot(&settings_rev);
+
+    if (m_state.sweep_auto_loop.load()) {
+        static constexpr int kSweepOrder[6] = { 0, 2, 1, 5, 4, 3 }; // FL -> C -> FR -> SR -> SL -> LFE
+        ULONGLONG now_sw = GetTickCount64();
+        if (m_sweep_last_advance_tick == 0) {
+            m_sweep_last_advance_tick = now_sw;
+        } else if (now_sw - m_sweep_last_advance_tick >= 1200ULL) {
+            m_sweep_last_advance_tick = now_sw;
+            int order_idx = 0;
+            for (int k = 0; k < 6; ++k) {
+                if (kSweepOrder[k] == active_sweep_ch) { order_idx = k; break; }
+            }
+            for (int step = 1; step <= 6; ++step) {
+                int cand = kSweepOrder[(order_idx + step) % 6];
+                if (ChannelActiveInTopology(settings_snap.output_topology, cand)) {
+                    active_sweep_ch = cand;
+                    m_state.sweep_active_channel.store(cand);
+                    break;
+                }
+            }
+        }
+    } else {
+        m_sweep_last_advance_tick = 0;
+    }
+
     if (active_sweep_ch < 0 || active_sweep_ch >= 6) {
         active_sweep_ch = 0;
     }
@@ -648,14 +907,29 @@ void AudioCapture::PumpSweepIfActive(
     if (blocks <= 0) {
         return;
     }
-    if (blocks > 12) {
-        blocks = 12;
+    if (blocks > 32) {
+        blocks = 32;
         qpc_last = qpc_now;
     } else {
         qpc_last.QuadPart += static_cast<LONGLONG>(
             (static_cast<double>(blocks * 48) / static_cast<double>(sweep_rate)) *
             static_cast<double>(qpc_freq.QuadPart)
         );
+    }
+
+    uint16_t fb_q = 0;
+    uint16_t fb_cap = 0;
+    uint8_t fb_flags = 0;
+    ULONGLONG fb_age = 0;
+    if (m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age) &&
+        fb_cap >= 32u && fb_age < 250ULL && (fb_flags & HT306_FB_FLAG_STREAMING)) {
+        m_state.telemetry.usb_queued_blocks.store(fb_q);
+        m_state.telemetry.usb_ring_capacity.store(fb_cap);
+        if (fb_q > (fb_cap * 3u) / 4u && blocks > 1) {
+            blocks--;
+        } else if (fb_q < fb_cap / 4u && blocks < 32) {
+            blocks++;
+        }
     }
 
     float raw_dbfs = m_state.test_level_dbfs.load();
@@ -669,7 +943,6 @@ void AudioCapture::PumpSweepIfActive(
             GenerateTestSample(sweep_rate, test_amp);
     }
 
-    AudioDspSettings settings_snap = m_state.GetAudioDspSettingsSnapshot();
     EmitProcessedFrames6Ch(
         m_in_frames_6ch.data(),
         total_frames,
@@ -677,6 +950,7 @@ void AudioCapture::PumpSweepIfActive(
         true,
         false,
         settings_snap,
+        settings_rev,
         pcm6ch_block,
         frame_in_block,
         usb_packet,
@@ -867,6 +1141,8 @@ void AudioCapture::CaptureLoop() {
                         usb_packet, usb_batch, usb_batch_packets, last_meter_update_tick
                     );
                 } else {
+                    QueryPerformanceCounter(&qpc_last);
+                    m_last_sweep_ch = -1;
                     ULONGLONG now_idle = GetTickCount64();
                     if (now_idle - last_meter_update_tick >= 30) {
                         last_meter_update_tick = now_idle;
@@ -897,10 +1173,32 @@ void AudioCapture::CaptureLoop() {
         frame_in_block = 0;
         m_current_block_peak = 0.0f;
         m_silent_blocks_streak = 0;
+        m_last_sweep_ch = -1;
+        m_lipsync_buf.clear();
+        m_lipsync_pos = 0u;
+        m_lipsync_delay_frames = 0u;
+        m_lipsync_rate = 0u;
+        m_ch_delay_rate = 0u;
+        for (int c = 0; c < 6; ++c) {
+            m_ch_delay_buf[c].clear();
+            m_ch_delay_pos[c] = 0u;
+            m_ch_delay_frames[c] = 0u;
+        }
         usb_batch.clear();
         usb_batch_packets = 0;
-        m_resampler.Configure(fmt.sample_rate, rr.target_rate);
+        const bool want_asrc_init = !m_state.GetAudioDspSettingsSnapshot().bit_perfect_mode;
+        m_resampler.Configure(fmt.sample_rate, rr.target_rate, want_asrc_init);
         m_resampler.Reset();
+        m_resampler.SetRateTrimPpm(0.0);
+        m_resampler_asrc_enabled = want_asrc_init;
+        m_asrc_integrator = 0.0;
+        m_asrc_ppm = 0.0;
+        m_last_fb_poll_tick = 0;
+        m_surround_shaper.Configure(rr.target_rate);
+        m_surround_shaper.Reset();
+        m_last_shaper_mode = 0;
+        m_active_shift_code = 0u;
+        m_shift_hold_blocks = 0u;
 
         m_state.telemetry.capture_path.store(
             stream.is_vbcable_capture ? CapturePathMode::VBCABLE_CAPTURE : CapturePathMode::LOOPBACK
@@ -942,9 +1240,9 @@ void AudioCapture::CaptureLoop() {
             const ULONGLONG now_tick = GetTickCount64();
 
             // If capturing while set to Default Windows Device (index 0),
-            // verify every 1s that Windows default playback endpoint has not changed.
+            // verify every 3s that Windows default playback endpoint has not changed.
             if (current_dev_idx == 0 && enumerator) {
-                if (now_tick - last_def_check_tick >= 1000) {
+                if (now_tick - last_def_check_tick >= 3000) {
                     last_def_check_tick = now_tick;
                     std::wstring cur_def = QueryCurrentDefaultRenderId(enumerator);
                     if (!cur_def.empty() && cur_def != stream.resolved_render_id) {
@@ -987,14 +1285,20 @@ void AudioCapture::CaptureLoop() {
             if (is_sweep && !was_sweep) {
                 frame_in_block = 0;
                 m_current_block_peak = 0.0f;
-                usb_batch.clear();
-                usb_batch_packets = 0;
             } else if (!is_sweep && was_sweep) {
                 m_resampler.Reset();
+                m_resampler.SetRateTrimPpm(0.0);
+                m_asrc_integrator = 0.0;
+                m_asrc_ppm = 0.0;
+                m_surround_shaper.Reset();
+                std::fill(m_lipsync_buf.begin(), m_lipsync_buf.end(), 0.0f);
+                m_lipsync_pos = 0u;
+                m_active_shift_code = 0u;
+                m_shift_hold_blocks = 0u;
+                m_silent_blocks_streak = 0u;
+                m_last_sweep_ch = -1;
                 frame_in_block = 0;
                 m_current_block_peak = 0.0f;
-                usb_batch.clear();
-                usb_batch_packets = 0;
             }
             was_sweep = is_sweep;
 
@@ -1058,59 +1362,138 @@ void AudioCapture::CaptureLoop() {
 
                 if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) {
                     m_resampler.Reset();
+                    m_resampler.SetRateTrimPpm(0.0);
+                    m_asrc_integrator = 0.0;
+                    m_asrc_ppm = 0.0;
+                    m_surround_shaper.Reset();
+                    std::fill(m_lipsync_buf.begin(), m_lipsync_buf.end(), 0.0f);
+                    m_lipsync_pos = 0u;
+                    m_active_shift_code = 0u;
+                    m_shift_hold_blocks = 0u;
+                    m_silent_blocks_streak = 0u;
                     frame_in_block = 0;
                     m_current_block_peak = 0.0f;
-                    usb_batch.clear();
-                    usb_batch_packets = 0;
                 }
 
                 bool is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || (pData == nullptr);
                 if (numFramesAvailable > 0) {
-                    const AudioDspSettings settings_snap = m_state.GetAudioDspSettingsSnapshot();
-                    const float downmix_lin = ComputeDownmixLinear(settings_snap.downmix_attenuation_db);
-                    m_in_frames_6ch.resize(static_cast<size_t>(numFramesAvailable) * 6u);
-                    if (is_silent) {
-                        std::fill(m_in_frames_6ch.begin(), m_in_frames_6ch.end(), 0.0f);
-                    } else {
-                        float decoded[8];
-                        for (UINT32 f = 0; f < numFramesAvailable; ++f) {
-                            DecodeInterleavedFrameToFloat8(pData, f, fmt, decoded);
-                            NormalizeChannelsTo6Ch(
-                                decoded,
-                                &m_in_frames_6ch[static_cast<size_t>(f) * 6u],
-                                fmt.channels,
-                                fmt.channel_mask,
-                                downmix_lin,
-                                settings_snap
-                            );
+                    const uint32_t silence_limit_loop = ((rr.target_rate / 48u) * 6u) / 10u;
+                    if (is_silent && m_silent_blocks_streak > silence_limit_loop) {
+                        frame_in_block = 0;
+                        m_current_block_peak = 0.0f;
+                        m_asrc_integrator = 0.0;
+                        m_asrc_ppm = 0.0;
+                        m_resampler.SetRateTrimPpm(0.0);
+                        m_state.telemetry.throughput_kbs.store(0.0f);
+                        const ULONGLONG now_sil = GetTickCount64();
+                        if (now_sil - last_meter_update_tick >= 30ULL) {
+                            last_meter_update_tick = now_sil;
+                            m_state.DecayMeters();
                         }
-                    }
+                    } else {
+                        uint64_t settings_rev = 0;
+                        const AudioDspSettings settings_snap = m_state.GetAudioDspSettingsSnapshot(&settings_rev);
+                        const bool want_asrc = !settings_snap.bit_perfect_mode;
+                        if (want_asrc != m_resampler_asrc_enabled) {
+                            m_resampler.Configure(fmt.sample_rate, rr.target_rate, want_asrc);
+                            m_resampler.Reset();
+                            m_resampler.SetRateTrimPpm(0.0);
+                            m_resampler_asrc_enabled = want_asrc;
+                            m_asrc_integrator = 0.0;
+                            m_asrc_ppm = 0.0;
+                        }
+                        if (want_asrc && (now_tick - m_last_fb_poll_tick >= 20ULL)) {
+                            m_last_fb_poll_tick = now_tick;
+                            uint16_t fb_q = 0;
+                            uint16_t fb_cap = 0;
+                            uint8_t fb_flags = 0;
+                            ULONGLONG fb_age = 0;
+                            if (m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age) &&
+                                fb_cap >= 32u && fb_age < 250ULL && (fb_flags & HT306_FB_FLAG_STREAMING)) {
+                                m_state.telemetry.usb_queued_blocks.store(fb_q);
+                                m_state.telemetry.usb_ring_capacity.store(fb_cap);
+                                const double target = 0.5 * static_cast<double>(fb_cap);
+                                const double err = target - static_cast<double>(fb_q);
+                                m_asrc_integrator = (std::clamp)(m_asrc_integrator + err * 0.08, -300.0, 300.0);
+                                const double target_ppm = (std::clamp)(err * 1.4 + m_asrc_integrator, -350.0, 350.0);
+                                m_asrc_ppm += 0.15 * (target_ppm - m_asrc_ppm);
+                                m_resampler.SetRateTrimPpm(m_asrc_ppm);
+                                m_state.telemetry.asrc_drift_ppm.store(static_cast<float>(m_asrc_ppm));
+                            } else {
+                                m_asrc_integrator *= 0.90;
+                                if (std::fabs(m_asrc_integrator) < 0.05) {
+                                    m_asrc_integrator = 0.0;
+                                }
+                                m_asrc_ppm *= 0.90;
+                                if (std::fabs(m_asrc_ppm) < 0.05) {
+                                    m_asrc_ppm = 0.0;
+                                }
+                                m_resampler.SetRateTrimPpm(m_asrc_ppm);
+                                m_state.telemetry.asrc_drift_ppm.store(static_cast<float>(m_asrc_ppm));
+                            }
+                        }
 
-                    const float* out_ptr = m_in_frames_6ch.data();
-                    size_t out_frames = static_cast<size_t>(numFramesAvailable);
-                    if (!m_resampler.IsBypass()) {
-                        out_frames = m_resampler.Process(
-                            m_in_frames_6ch.data(),
-                            numFramesAvailable,
-                            m_resampled_6ch
+                        const size_t active_ch =
+                            (!settings_snap.bit_perfect_mode &&
+                             (settings_snap.routing_preset == RoutingPreset::STEREO_UPMIX ||
+                              settings_snap.routing_preset == RoutingPreset::DUAL_MONO))
+                                ? 2u : 6u;
+
+                        const float* out_ptr = nullptr;
+                        size_t out_frames = static_cast<size_t>(numFramesAvailable);
+                        if (is_silent) {
+                            if (!m_resampler.IsBypass()) {
+                                out_frames = m_resampler.Process(nullptr, numFramesAvailable, m_resampled_6ch, active_ch);
+                                out_ptr = m_resampled_6ch.data();
+                            } else {
+                                m_in_frames_6ch.assign(static_cast<size_t>(numFramesAvailable) * 6u, 0.0f);
+                                out_ptr = m_in_frames_6ch.data();
+                            }
+                        } else {
+                            const float downmix_lin = (fmt.channels >= 7u)
+                                ? ComputeDownmixLinear(settings_snap.downmix_attenuation_db) : 1.0f;
+                            m_in_frames_6ch.resize(static_cast<size_t>(numFramesAvailable) * 6u);
+                            float decoded[8];
+                            for (UINT32 f = 0; f < numFramesAvailable; ++f) {
+                                DecodeInterleavedFrameToFloat8(pData, f, fmt, decoded);
+                                NormalizeChannelsTo6Ch(
+                                    decoded,
+                                    &m_in_frames_6ch[static_cast<size_t>(f) * 6u],
+                                    fmt.channels,
+                                    fmt.channel_mask,
+                                    downmix_lin,
+                                    settings_snap
+                                );
+                            }
+                            if (!m_resampler.IsBypass()) {
+                                out_frames = m_resampler.Process(
+                                    m_in_frames_6ch.data(),
+                                    numFramesAvailable,
+                                    m_resampled_6ch,
+                                    active_ch
+                                );
+                                out_ptr = m_resampled_6ch.data();
+                            } else {
+                                out_ptr = m_in_frames_6ch.data();
+                            }
+                        }
+
+                        EmitProcessedFrames6Ch(
+                            out_ptr,
+                            out_frames,
+                            rr.target_rate,
+                            false,
+                            true, // Allow silence gate in both VBCABLE_CAPTURE and LOOPBACK
+                            settings_snap,
+                            settings_rev,
+                            pcm6ch_block,
+                            frame_in_block,
+                            usb_packet,
+                            usb_batch,
+                            usb_batch_packets,
+                            last_meter_update_tick
                         );
-                        out_ptr = m_resampled_6ch.data();
                     }
-
-                    EmitProcessedFrames6Ch(
-                        out_ptr,
-                        out_frames,
-                        rr.target_rate,
-                        false,
-                        true, // Allow silence gate in both VBCABLE_CAPTURE and LOOPBACK
-                        settings_snap,
-                        pcm6ch_block,
-                        frame_in_block,
-                        usb_packet,
-                        usb_batch,
-                        usb_batch_packets,
-                        last_meter_update_tick
-                    );
                 }
 
                 stream.capture->ReleaseBuffer(numFramesAvailable);

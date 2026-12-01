@@ -3,13 +3,6 @@
 // WebView2 Desktop Application Host & Native IPC Bridge
 // ============================================================================
 
-#ifndef WEBVIEW_BUILD
-#define WEBVIEW_BUILD 1
-#endif
-#ifndef WEBVIEW_MSWEBVIEW2_BUILTIN_IMPL
-#define WEBVIEW_MSWEBVIEW2_BUILTIN_IMPL 1
-#endif
-
 #include <windows.h>
 #include <dbt.h>
 #include <dwmapi.h>
@@ -23,12 +16,14 @@
 #include "audio_endpoint_helper.h"
 #include "audio_policy_manager.h"
 #include <iostream>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -328,12 +323,6 @@ static std::string ResolveUiHtmlPath() {
         return full;
     }
 
-    // 5. Absolute fallback path
-    const char* fallback = "E:\\Project\\HomeTheather\\pc_stream_app\\ui\\index.html";
-    if (GetFileAttributesA(fallback) != INVALID_FILE_ATTRIBUTES) {
-        return fallback;
-    }
-
     return "ui\\index.html";
 }
 
@@ -474,11 +463,11 @@ static bool ParseRoutingMap(const std::string& json, int map_out[6]) {
             while (std::getline(ss, item, ',') && idx < 6) {
                 try {
                     int val = std::stoi(item);
-                    if (val >= 0 && val < 6) {
-                        map_out[idx] = val;
-                    }
-                    idx++;
-                } catch (...) {}
+                    if (val < 0 || val >= 6) return false;
+                    map_out[idx++] = val;
+                } catch (...) {
+                    return false;
+                }
             }
             return (idx == 6);
         }
@@ -486,6 +475,7 @@ static bool ParseRoutingMap(const std::string& json, int map_out[6]) {
         size_t obj_end = json.find('}', obj_start);
         if (obj_end != std::string::npos) {
             std::string sub = json.substr(obj_start, obj_end - obj_start + 1);
+            int matched = 0;
             for (int i = 0; i < 6; ++i) {
                 std::string k1 = "\"" + std::to_string(i) + "\"";
                 size_t kp = sub.find(k1);
@@ -495,17 +485,500 @@ static bool ParseRoutingMap(const std::string& json, int map_out[6]) {
                 if (kp != std::string::npos) {
                     size_t c = sub.find(':', kp);
                     if (c != std::string::npos) {
+                        size_t sep = sub.find_first_of(",}", c);
                         size_t val_start = sub.find_first_of("012345", c);
-                        if (val_start != std::string::npos && val_start < sub.size()) {
+                        if (val_start != std::string::npos && val_start < sub.size() &&
+                            (sep == std::string::npos || val_start < sep)) {
                             map_out[i] = sub[val_start] - '0';
+                            matched++;
                         }
                     }
                 }
             }
-            return true;
+            return matched > 0;
         }
     }
     return false;
+}
+
+static bool ParseFloatArray6(const std::string& json, const char* key, float out[6]) {
+    size_t pos = json.find(std::string("\"") + key + "\"");
+    if (pos == std::string::npos) return false;
+    size_t arr_start = json.find('[', pos);
+    size_t arr_end = (arr_start != std::string::npos) ? json.find(']', arr_start) : std::string::npos;
+    if (arr_start == std::string::npos || arr_end == std::string::npos) return false;
+    std::stringstream ss(json.substr(arr_start + 1, arr_end - arr_start - 1));
+    std::string item;
+    int idx = 0;
+    while (std::getline(ss, item, ',') && idx < 6) {
+        try {
+            float v = std::stof(item);
+            if (std::isfinite(v)) out[idx] = v;
+            idx++;
+        } catch (...) {
+            return false;
+        }
+    }
+    return idx == 6;
+}
+
+static bool ParseBoolArray6(const std::string& json, const char* key, bool out[6]) {
+    size_t pos = json.find(std::string("\"") + key + "\"");
+    if (pos == std::string::npos) return false;
+    size_t arr_start = json.find('[', pos);
+    size_t arr_end = (arr_start != std::string::npos) ? json.find(']', arr_start) : std::string::npos;
+    if (arr_start == std::string::npos || arr_end == std::string::npos) return false;
+    std::stringstream ss(json.substr(arr_start + 1, arr_end - arr_start - 1));
+    std::string item;
+    int idx = 0;
+    while (std::getline(ss, item, ',') && idx < 6) {
+        if (item.find("true") != std::string::npos || item.find('1') != std::string::npos) {
+            out[idx++] = true;
+        } else if (item.find("false") != std::string::npos || item.find('0') != std::string::npos) {
+            out[idx++] = false;
+        } else {
+            return false;
+        }
+    }
+    return idx == 6;
+}
+
+static std::string SanitizePresetName(std::string s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    size_t b = s.find_last_not_of(" \t\r\n");
+    s = s.substr(a, b - a + 1);
+    if (s.size() > 24) s.resize(24);
+    return s;
+}
+
+static void ParseCustomSpeakerPresets(const std::string& json, std::vector<ht306::CustomSpeakerPreset>& out) {
+    out.clear();
+    size_t key_pos = json.find("\"custom_speaker_presets\"");
+    if (key_pos == std::string::npos) return;
+    size_t arr_start = json.find('[', key_pos);
+    if (arr_start == std::string::npos) return;
+
+    size_t pos = arr_start + 1;
+    int depth = 1;
+    size_t obj_start = std::string::npos;
+    while (pos < json.size() && depth > 0 && out.size() < 8) {
+        char ch = json[pos];
+        if (ch == '"') {
+            pos++;
+            while (pos < json.size()) {
+                if (json[pos] == '\\' && pos + 1 < json.size()) { pos += 2; continue; }
+                if (json[pos] == '"') break;
+                pos++;
+            }
+        } else if (ch == '[') {
+            depth++;
+        } else if (ch == ']') {
+            depth--;
+            if (depth == 0) break;
+        } else if (ch == '{' && depth == 1) {
+            obj_start = pos;
+        } else if (ch == '}' && depth == 1 && obj_start != std::string::npos) {
+            std::string obj = json.substr(obj_start, pos - obj_start + 1);
+            std::string pname = SanitizePresetName(webview::detail::json_parse(obj, "name", 0));
+            if (!pname.empty()) {
+                ht306::CustomSpeakerPreset p;
+                p.name = pname;
+                if (ParseFloatArray6(obj, "distances_m", p.distances_m)) {
+                    for (int i = 0; i < 6; ++i) p.distances_m[i] = (std::clamp)(p.distances_m[i], 0.50f, 8.00f);
+                }
+                if (ParseFloatArray6(obj, "angles_deg", p.angles_deg)) {
+                    for (int i = 0; i < 6; ++i) p.angles_deg[i] = (std::clamp)(p.angles_deg[i], -180.0f, 180.0f);
+                }
+                out.push_back(std::move(p));
+            }
+            obj_start = std::string::npos;
+        }
+        pos++;
+    }
+}
+
+static void WriteCustomSpeakerPresetsJson(std::ostream& os, const std::vector<ht306::CustomSpeakerPreset>& presets) {
+    os << "[";
+    for (size_t k = 0; k < presets.size() && k < 8; ++k) {
+        const auto& p = presets[k];
+        if (k > 0) os << ",";
+        os << "{\"name\":\"" << EscapeJsonString(p.name) << "\",\"distances_m\":[";
+        for (int i = 0; i < 6; ++i) os << SafeJsonFloat((std::clamp)(p.distances_m[i], 0.50f, 8.00f), 2.50f) << (i < 5 ? "," : "");
+        os << "],\"angles_deg\":[";
+        for (int i = 0; i < 6; ++i) os << SafeJsonFloat((std::clamp)(p.angles_deg[i], -180.0f, 180.0f), 0.0f) << (i < 5 ? "," : "");
+        os << "]}";
+    }
+    os << "]";
+}
+
+static void ParseCustomDspProfiles(const std::string& json, std::vector<ht306::CustomDspProfile>& out) {
+    out.clear();
+    size_t key_pos = json.find("\"custom_dsp_profiles\"");
+    if (key_pos == std::string::npos) return;
+    size_t arr_start = json.find('[', key_pos);
+    if (arr_start == std::string::npos) return;
+
+    size_t pos = arr_start + 1;
+    int depth = 1;
+    size_t obj_start = std::string::npos;
+    while (pos < json.size() && depth > 0 && out.size() < 12) {
+        char ch = json[pos];
+        if (ch == '"') {
+            pos++;
+            while (pos < json.size()) {
+                if (json[pos] == '\\' && pos + 1 < json.size()) { pos += 2; continue; }
+                if (json[pos] == '"') break;
+                pos++;
+            }
+        } else if (ch == '[') {
+            depth++;
+        } else if (ch == ']') {
+            depth--;
+            if (depth == 0) break;
+        } else if (ch == '{' && depth == 1) {
+            obj_start = pos;
+        } else if (ch == '}' && depth == 1 && obj_start != std::string::npos) {
+            std::string obj = json.substr(obj_start, pos - obj_start + 1);
+            std::string pname = SanitizePresetName(webview::detail::json_parse(obj, "name", 0));
+            if (!pname.empty()) {
+                ht306::CustomDspProfile p;
+                p.name = pname;
+                p.id = webview::detail::json_parse(obj, "id", 0);
+                if (p.id.empty()) p.id = "cust_" + std::to_string(out.size() + 1);
+                JsonGetBool(obj, "limiter_enabled", p.limiter_enabled);
+                if (JsonGetInt(obj, "lip_sync_delay_ms", p.lip_sync_delay_ms)) {
+                    p.lip_sync_delay_ms = (std::clamp)(p.lip_sync_delay_ms, 0, 200);
+                }
+                if (ParseFloatArray6(obj, "trims_db", p.trims)) {
+                    for (int i = 0; i < 6; ++i) p.trims[i] = (std::clamp)(p.trims[i], -12.0f, 12.0f);
+                }
+                ParseBoolArray6(obj, "mutes", p.mutes);
+                ParseBoolArray6(obj, "solos", p.solos);
+                ParseBoolArray6(obj, "phase_inverts", p.phase_inverts);
+                int rp = 0;
+                if (JsonGetInt(obj, "routing_preset", rp)) {
+                    if (rp == static_cast<int>(ht306::RoutingPreset::STEREO_UPMIX)) p.routing_preset = ht306::RoutingPreset::STEREO_UPMIX;
+                    else if (rp == static_cast<int>(ht306::RoutingPreset::DUAL_MONO)) p.routing_preset = ht306::RoutingPreset::DUAL_MONO;
+                    else p.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
+                }
+                JsonGetBool(obj, "experiment_mode", p.experiment_mode);
+                if (JsonGetInt(obj, "experiment_bit_depth", p.experiment_bit_depth)) {
+                    p.experiment_bit_depth = (std::clamp)(p.experiment_bit_depth, 1, 24);
+                }
+                JsonGetBool(obj, "experiment_dither", p.experiment_dither);
+                out.push_back(std::move(p));
+            }
+            obj_start = std::string::npos;
+        }
+        pos++;
+    }
+}
+
+static void WriteCustomDspProfilesJson(std::ostream& os, const std::vector<ht306::CustomDspProfile>& profiles) {
+    os << "[";
+    for (size_t k = 0; k < profiles.size() && k < 12; ++k) {
+        const auto& p = profiles[k];
+        if (k > 0) os << ",";
+        os << "{\"id\":\"" << EscapeJsonString(p.id) << "\","
+           << "\"name\":\"" << EscapeJsonString(p.name) << "\","
+           << "\"limiter_enabled\":" << (p.limiter_enabled ? "true" : "false") << ","
+           << "\"lip_sync_delay_ms\":" << (std::clamp)(p.lip_sync_delay_ms, 0, 200) << ","
+           << "\"routing_preset\":" << static_cast<int>(p.routing_preset) << ","
+           << "\"experiment_mode\":" << (p.experiment_mode ? "true" : "false") << ","
+           << "\"experiment_bit_depth\":" << (std::clamp)(p.experiment_bit_depth, 1, 24) << ","
+           << "\"experiment_dither\":" << (p.experiment_dither ? "true" : "false") << ","
+           << "\"trims_db\":[";
+        for (int i = 0; i < 6; ++i) os << SafeJsonFloat(p.trims[i], 0.0f) << (i < 5 ? "," : "");
+        os << "],\"mutes\":[";
+        for (int i = 0; i < 6; ++i) os << (p.mutes[i] ? "true" : "false") << (i < 5 ? "," : "");
+        os << "],\"solos\":[";
+        for (int i = 0; i < 6; ++i) os << (p.solos[i] ? "true" : "false") << (i < 5 ? "," : "");
+        os << "],\"phase_inverts\":[";
+        for (int i = 0; i < 6; ++i) os << (p.phase_inverts[i] ? "true" : "false") << (i < 5 ? "," : "");
+        os << "]}";
+    }
+    os << "]";
+}
+
+static std::string GetConfigFilePath(bool create_dir) {
+    char appdata[MAX_PATH] = { 0 };
+    DWORD n = GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        return "";
+    }
+    std::string dir = std::string(appdata) + "\\HT306Bridge";
+    if (create_dir) {
+        CreateDirectoryA(dir.c_str(), NULL);
+    }
+    return dir + "\\config.json";
+}
+
+static std::string GetLogsDirPath(bool create_dir) {
+    std::string cfg = GetConfigFilePath(create_dir);
+    if (cfg.empty()) return {};
+    size_t pos = cfg.find_last_of("\\/");
+    std::string base = (pos != std::string::npos) ? cfg.substr(0, pos) : cfg;
+    std::string dir = base + "\\logs";
+    if (create_dir) {
+        CreateDirectoryA(dir.c_str(), NULL);
+    }
+    return dir;
+}
+
+static void PruneOldLogFiles(const std::string& logs_dir, size_t max_keep) {
+    if (logs_dir.empty()) return;
+    WIN32_FIND_DATAA fd{};
+    HANDLE hFind = FindFirstFileA((logs_dir + "\\ht306-*.log").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    std::vector<std::string> files;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            files.emplace_back(fd.cFileName);
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+    if (files.size() <= max_keep) return;
+    std::sort(files.begin(), files.end());
+    size_t remove_count = files.size() - max_keep;
+    for (size_t i = 0; i < remove_count; ++i) {
+        DeleteFileA((logs_dir + "\\" + files[i]).c_str());
+    }
+}
+
+static std::mutex g_DiskLogMutex;
+static ULONGLONG g_LastDiskFlushMs = 0;
+
+static void FlushDiskLogs(bool force) {
+    const ULONGLONG now_ms = GetTickCount64();
+    const bool urgent = g_State.ConsumeUrgentDiskFlush();
+    if (!force && !urgent && g_LastDiskFlushMs != 0 && (now_ms - g_LastDiskFlushMs < 2000ULL)) {
+        return;
+    }
+    std::vector<std::string> batch = g_State.DrainPendingDiskLogLines();
+    if (batch.empty()) {
+        if (force || g_LastDiskFlushMs == 0) g_LastDiskFlushMs = now_ms;
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_DiskLogMutex);
+    g_LastDiskFlushMs = now_ms;
+    std::string logs_dir = GetLogsDirPath(true);
+    if (logs_dir.empty()) return;
+
+    std::time_t now_t = std::time(nullptr);
+    std::tm tm{};
+    localtime_s(&tm, &now_t);
+    char date_buf[16];
+    std::snprintf(date_buf, sizeof(date_buf), "%04d%02d%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    std::string active_path = logs_dir + "\\ht306-" + date_buf + ".log";
+
+    constexpr ULONGLONG kMaxLogBytes = 5ULL * 1024ULL * 1024ULL;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExA(active_path.c_str(), GetFileExInfoStandard, &fad)) {
+        ULONGLONG fsz = (static_cast<ULONGLONG>(fad.nFileSizeHigh) << 32) | static_cast<ULONGLONG>(fad.nFileSizeLow);
+        if (fsz >= kMaxLogBytes) {
+            char rot_buf[40];
+            std::snprintf(rot_buf, sizeof(rot_buf), "\\ht306-%04d%02d%02d-%02d%02d%02d.log",
+                          tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+            MoveFileExA(active_path.c_str(), (logs_dir + rot_buf).c_str(), MOVEFILE_REPLACE_EXISTING);
+            PruneOldLogFiles(logs_dir, 7u);
+        }
+    }
+
+    std::ofstream f(active_path, std::ios::binary | std::ios::app);
+    if (f.is_open()) {
+        for (const auto& line : batch) {
+            f << line << "\n";
+        }
+        f.flush();
+    }
+    PruneOldLogFiles(logs_dir, 7u);
+}
+
+static std::string ExportLogsSnapshotFile() {
+    FlushDiskLogs(true);
+    std::string logs_dir = GetLogsDirPath(true);
+    if (logs_dir.empty()) return {};
+    std::time_t now_t = std::time(nullptr);
+    std::tm tm{};
+    localtime_s(&tm, &now_t);
+    char name_buf[48];
+    std::snprintf(name_buf, sizeof(name_buf), "\\ht306-export-%04d%02d%02d-%02d%02d%02d.log",
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    std::string export_path = logs_dir + name_buf;
+    std::string dump = g_State.FormatLogsForExport();
+    std::ofstream f(export_path, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return {};
+    f << "# HT306 Digital DDC Diagnostic Export\n";
+    f << dump;
+    f.flush();
+    return f.good() ? export_path : std::string{};
+}
+
+static void LogStartupSnapshot() {
+    const ht306::AppSettings s = g_State.GetSettingsSnapshot();
+    const auto drv = ht306::audio::AudioPolicyManager::Instance().GetCachedDriverStatus();
+    const auto sr = g_State.sample_rate_mode.load();
+    const char* sr_lbl = (sr == ht306::SampleRatePreference::LOCK_48K) ? "48kHz Lock" : "96kHz Lock";
+    std::ostringstream os;
+    os << "Startup env: Target=RP2350-Direct-I2S | Profile=" << s.active_profile
+       << " (" << ht306::OutputTopologyToString(s.output_topology) << ", " << sr_lbl << ")"
+       << " | Driver=" << (drv.installed ? (drv.endpoint_name.empty() ? "VB-CABLE" : drv.endpoint_name) : "Fallback-Loopback")
+       << " | Logs=%APPDATA%\\HT306Bridge\\logs";
+    g_State.AddLog(ht306::LogLevel::LOG_INFO, "Startup", os.str());
+}
+
+static std::string WideIdToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    int needed = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    int written = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), &out[0], needed, nullptr, nullptr);
+    if (written <= 0) return {};
+    return out;
+}
+
+static std::wstring Utf8ToWideId(const std::string& s) {
+    if (s.empty()) return {};
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    int written = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &out[0], needed);
+    if (written <= 0) return {};
+    return out;
+}
+
+static bool SaveConfigToDisk() {
+    std::string path = GetConfigFilePath(true);
+    if (path.empty()) return false;
+    const ht306::AppSettings s = g_State.GetSettingsSnapshot();
+    const ht306::AudioEndpointInfo active_dev = g_State.GetActiveDeviceSnapshot();
+    const auto sr_enum = g_State.sample_rate_mode.load();
+    const char* sr_str = (sr_enum == ht306::SampleRatePreference::LOCK_48K) ? "48k"
+                       : (sr_enum == ht306::SampleRatePreference::AUTO) ? "auto"
+                       : "96k";
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return false;
+    f << std::fixed << std::setprecision(2);
+    f << "{\n"
+      << "  \"mode\": \"" << (s.bit_perfect_mode ? "bitperfect" : "desktop") << "\",\n"
+      << "  \"profile\": \"" << EscapeJsonString(s.active_profile) << "\",\n"
+      << "  \"active_custom_profile_id\": \"" << EscapeJsonString(s.active_custom_profile_id) << "\",\n"
+      << "  \"ui_language\": \"" << EscapeJsonString(s.ui_language) << "\",\n"
+      << "  \"output_topology\": \"" << ht306::OutputTopologyToString(s.output_topology) << "\",\n"
+      << "  \"time_alignment_enabled\": " << (s.time_alignment_enabled ? "true" : "false") << ",\n"
+      << "  \"active_device_id\": \"" << EscapeJsonString(WideIdToUtf8(active_dev.id)) << "\",\n"
+      << "  \"master_volume_db\": " << SafeJsonFloat(s.master_volume_db, 0.0f) << ",\n"
+      << "  \"mute_master\": " << (s.mute_master ? "true" : "false") << ",\n"
+      << "  \"sample_rate_mode\": \"" << sr_str << "\",\n"
+      << "  \"limiter_enabled\": " << (s.limiter_enabled ? "true" : "false") << ",\n"
+      << "  \"lip_sync_delay_ms\": " << (std::clamp)(s.lip_sync_delay_ms, 0, 200) << ",\n"
+      << "  \"routing_preset\": " << static_cast<int>(s.routing_preset) << ",\n"
+      << "  \"experiment_mode\": " << (s.experiment_mode ? "true" : "false") << ",\n"
+      << "  \"experiment_bit_depth\": " << (std::clamp)(s.experiment_bit_depth, 1, 24) << ",\n"
+      << "  \"experiment_dither\": " << (s.experiment_dither ? "true" : "false") << ",\n"
+      << "  \"trims_db\": [";
+    for (int i = 0; i < 6; ++i) f << SafeJsonFloat(s.trims[i], 0.0f) << (i < 5 ? ", " : "");
+    f << "],\n  \"mutes\": [";
+    for (int i = 0; i < 6; ++i) f << (s.mutes[i] ? "true" : "false") << (i < 5 ? ", " : "");
+    f << "],\n  \"solos\": [";
+    for (int i = 0; i < 6; ++i) f << (s.solos[i] ? "true" : "false") << (i < 5 ? ", " : "");
+    f << "],\n  \"phase_inverts\": [";
+    for (int i = 0; i < 6; ++i) f << (s.phase_inverts[i] ? "true" : "false") << (i < 5 ? ", " : "");
+    f << "],\n  \"routing_map\": [";
+    for (int i = 0; i < 6; ++i) f << (std::clamp)(s.routing_map[i], 0, 5) << (i < 5 ? ", " : "");
+    f << "],\n  \"speaker_distances_m\": [";
+    for (int i = 0; i < 6; ++i) f << SafeJsonFloat((std::clamp)(s.speaker_distances_m[i], 0.50f, 8.00f), 2.50f) << (i < 5 ? ", " : "");
+    f << "],\n  \"speaker_angles_deg\": [";
+    for (int i = 0; i < 6; ++i) f << SafeJsonFloat((std::clamp)(s.speaker_angles_deg[i], -180.0f, 180.0f), 0.0f) << (i < 5 ? ", " : "");
+    f << "],\n  \"custom_speaker_presets\": ";
+    WriteCustomSpeakerPresetsJson(f, s.custom_speaker_presets);
+    f << ",\n  \"custom_dsp_profiles\": ";
+    WriteCustomDspProfilesJson(f, s.custom_dsp_profiles);
+    f << "\n}\n";
+    return f.good();
+}
+
+static void LoadConfigFromDisk() {
+    std::string path = GetConfigFilePath(false);
+    if (path.empty()) return;
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) return;
+    std::ostringstream buf;
+    buf << f.rdbuf();
+    const std::string json = buf.str();
+    if (json.empty()) return;
+
+    ht306::AppSettings loaded;
+    std::string mode = webview::detail::json_parse(json, "mode", 0);
+    if (!mode.empty()) loaded.bit_perfect_mode = (mode == "bitperfect");
+    std::string prof = webview::detail::json_parse(json, "profile", 0);
+    if (!prof.empty()) loaded.active_profile = prof;
+    std::string cust_id = webview::detail::json_parse(json, "active_custom_profile_id", 0);
+    if (!cust_id.empty()) loaded.active_custom_profile_id = cust_id;
+    std::string ui_lang = webview::detail::json_parse(json, "ui_language", 0);
+    if (ui_lang == "id" || ui_lang == "en" || ui_lang == "ja") loaded.ui_language = ui_lang;
+    std::string topo_str = webview::detail::json_parse(json, "output_topology", 0);
+    if (!topo_str.empty()) {
+        ht306::OutputTopology parsed_topo = ht306::OutputTopology::TOPO_5_1;
+        if (ht306::ParseOutputTopology(topo_str, parsed_topo)) loaded.output_topology = parsed_topo;
+    }
+    JsonGetBool(json, "time_alignment_enabled", loaded.time_alignment_enabled);
+    float mv = 0.0f;
+    if (JsonGetFloat(json, "master_volume_db", mv)) loaded.master_volume_db = (std::clamp)(mv, -60.0f, 6.0f);
+    JsonGetBool(json, "mute_master", loaded.mute_master);
+    JsonGetBool(json, "limiter_enabled", loaded.limiter_enabled);
+    int delay = 0;
+    if (JsonGetInt(json, "lip_sync_delay_ms", delay)) loaded.lip_sync_delay_ms = (std::clamp)(delay, 0, 200);
+    JsonGetBool(json, "experiment_mode", loaded.experiment_mode);
+    int exp_bits = 24;
+    if (JsonGetInt(json, "experiment_bit_depth", exp_bits)) loaded.experiment_bit_depth = (std::clamp)(exp_bits, 1, 24);
+    JsonGetBool(json, "experiment_dither", loaded.experiment_dither);
+    if (loaded.bit_perfect_mode) {
+        loaded.experiment_mode = false;
+    }
+    int preset_int = 0;
+    if (JsonGetInt(json, "routing_preset", preset_int)) {
+        if (preset_int == static_cast<int>(ht306::RoutingPreset::STEREO_UPMIX)) loaded.routing_preset = ht306::RoutingPreset::STEREO_UPMIX;
+        else if (preset_int == static_cast<int>(ht306::RoutingPreset::DUAL_MONO) || preset_int == 3) loaded.routing_preset = ht306::RoutingPreset::DUAL_MONO;
+        else loaded.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
+    }
+    ParseFloatArray6(json, "trims_db", loaded.trims);
+    for (int i = 0; i < 6; ++i) loaded.trims[i] = (std::clamp)(loaded.trims[i], -12.0f, 12.0f);
+    ParseBoolArray6(json, "mutes", loaded.mutes);
+    ParseBoolArray6(json, "solos", loaded.solos);
+    ParseBoolArray6(json, "phase_inverts", loaded.phase_inverts);
+    ParseRoutingMap(json, loaded.routing_map);
+    if (ParseFloatArray6(json, "speaker_distances_m", loaded.speaker_distances_m)) {
+        for (int i = 0; i < 6; ++i) loaded.speaker_distances_m[i] = (std::clamp)(loaded.speaker_distances_m[i], 0.50f, 8.00f);
+    }
+    if (ParseFloatArray6(json, "speaker_angles_deg", loaded.speaker_angles_deg)) {
+        for (int i = 0; i < 6; ++i) loaded.speaker_angles_deg[i] = (std::clamp)(loaded.speaker_angles_deg[i], -180.0f, 180.0f);
+    }
+    ParseCustomSpeakerPresets(json, loaded.custom_speaker_presets);
+    ParseCustomDspProfiles(json, loaded.custom_dsp_profiles);
+
+    g_State.UpdateSettings([&](ht306::AppSettings& s) {
+        s = loaded;
+    });
+
+    std::string sr = webview::detail::json_parse(json, "sample_rate_mode", 0);
+    if (sr == "48k") {
+        g_State.sample_rate_mode.store(ht306::SampleRatePreference::LOCK_48K);
+    } else if (sr == "auto") {
+        g_State.sample_rate_mode.store(ht306::SampleRatePreference::AUTO);
+    } else if (sr == "96k") {
+        g_State.sample_rate_mode.store(ht306::SampleRatePreference::LOCK_96K);
+    }
+    std::string saved_dev_id = webview::detail::json_parse(json, "active_device_id", 0);
+    if (!saved_dev_id.empty()) {
+        std::wstring wide_dev_id = Utf8ToWideId(saved_dev_id);
+        if (!wide_dev_id.empty()) {
+            g_State.SelectDeviceById(wide_dev_id);
+        }
+    }
+    g_State.AddLog(ht306::LogLevel::LOG_INFO, "Config", "Loaded saved settings from config.json");
 }
 
 
@@ -517,6 +990,10 @@ void HandleNativeCommand(const std::string& raw_json_str) {
     std::string action = webview::detail::json_parse(json, "action", 0);
     if (action.empty()) {
         action = webview::detail::json_parse(json, "cmd", 0);
+    }
+
+    if (action == "tab_switched") {
+        return;
     }
 
     if (action == "toggle_stream") {
@@ -531,7 +1008,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         if (next_stream) {
             g_AudioCapture.Start();
             g_State.is_streaming.store(true);
-            g_State.state.store(ht306::ConnectionState::STREAMING);
             uint32_t cur_sr = g_State.telemetry.sample_rate.load();
             if (cur_sr == 0) {
                 cur_sr = (g_State.sample_rate_mode.load() == ht306::SampleRatePreference::LOCK_48K) ? 48000u : 96000u;
@@ -542,7 +1018,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
             g_AudioCapture.Stop();
             g_State.is_streaming.store(false);
             g_State.telemetry.throughput_kbs.store(0.0f);
-            g_State.state.store(g_UsbTransport.IsOpen() ? ht306::ConnectionState::READY : ht306::ConnectionState::DISCONNECTED);
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "Stream", "Audio stream stopped");
         }
     }
@@ -563,6 +1038,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "set_trim" || action == "set_gain") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         std::string ch_str = webview::detail::json_parse(json, "channel", 0);
         int ch_idx = ParseChannelIndex(ch_str);
         float gain = 0.0f;
@@ -586,6 +1062,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "set_mute" || action == "set_mutes") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         std::string ch_str = webview::detail::json_parse(json, "channel", 0);
         int ch_idx = ParseChannelIndex(ch_str);
         bool muted_val = false;
@@ -596,6 +1073,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "set_solo") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         std::string ch_str = webview::detail::json_parse(json, "channel", 0);
         int ch_idx = ParseChannelIndex(ch_str);
         bool solo_val = false;
@@ -607,6 +1085,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "set_phase") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         std::string ch_str = webview::detail::json_parse(json, "channel", 0);
         int ch_idx = ParseChannelIndex(ch_str);
         bool invert_val = false;
@@ -617,13 +1096,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "Mixer", "Channel " + std::to_string(ch_idx) + (invert_val ? " phase inverted (180 deg)" : " phase normal (0 deg)"));
         }
     }
-    else if (action == "set_test_signal") {
-        int sig_type = 0;
-        if (JsonGetInt(json, "signal_type", sig_type) || JsonGetInt(json, "type", sig_type)) {
-            g_State.test_signal_type.store(sig_type);
-            g_State.AddLog(ht306::LogLevel::LOG_INFO, "SweepTest", "Test signal type set to " + std::to_string(sig_type));
-        }
-    }
     else if (action == "set_mode") {
         std::string mode = webview::detail::json_parse(json, "mode", 0);
         bool bitperfect = (mode == "bitperfect");
@@ -631,10 +1103,70 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         if (JsonGetBool(json, "bit_perfect_mode", bp_field)) {
             bitperfect = bp_field;
         }
+        bool exp_disabled = false;
         g_State.UpdateSettings([&](ht306::AppSettings& s) {
             s.bit_perfect_mode = bitperfect;
+            if (bitperfect && s.experiment_mode) {
+                s.experiment_mode = false;
+                exp_disabled = true;
+            }
         });
+        if (bitperfect) {
+            g_State.telemetry.bit_depth.store(24u);
+        }
+        if (exp_disabled) {
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Experiment", "Bit-Depth Experiment disabled automatically (Bit-Perfect mode active)");
+        }
         g_State.AddLog(ht306::LogLevel::LOG_INFO, "DSP", bitperfect ? "Switched to Bit-Perfect Pass-thru mode" : "Switched to Desktop OS-Linked mode");
+    }
+    else if (action == "set_experiment" || action == "set_experiment_bit_depth") {
+        bool next_mode = false;
+        bool has_mode = JsonGetBool(json, "experiment_mode", next_mode) || JsonGetBool(json, "enabled", next_mode);
+        int next_bits = 24;
+        bool has_bits = JsonGetInt(json, "experiment_bit_depth", next_bits) ||
+                        JsonGetInt(json, "bit_depth", next_bits) ||
+                        JsonGetInt(json, "bits", next_bits);
+        bool next_dither = true;
+        bool has_dither = JsonGetBool(json, "experiment_dither", next_dither) || JsonGetBool(json, "dither", next_dither);
+
+        bool rejected_bitperfect = false;
+        bool active_after = false;
+        int bits_after = 24;
+        bool dither_after = true;
+        g_State.UpdateSettings([&](ht306::AppSettings& s) {
+            if (has_bits) {
+                s.experiment_bit_depth = (std::clamp)(next_bits, 1, 24);
+            }
+            if (has_dither) {
+                s.experiment_dither = next_dither;
+            }
+            if (has_mode) {
+                if (next_mode && s.bit_perfect_mode) {
+                    s.experiment_mode = false;
+                    rejected_bitperfect = true;
+                } else {
+                    s.experiment_mode = next_mode;
+                }
+            }
+            active_after = s.experiment_mode;
+            bits_after = s.experiment_bit_depth;
+            dither_after = s.experiment_dither;
+        });
+
+        if (rejected_bitperfect) {
+            g_State.AddLog(ht306::LogLevel::LOG_WARN, "Experiment",
+                "Mode Experiment tidak dapat diaktifkan saat profil Bit-Perfect sedang aktif.");
+        } else {
+            if (active_after) {
+                g_State.telemetry.bit_depth.store(static_cast<uint32_t>(bits_after));
+            } else {
+                g_State.telemetry.bit_depth.store(24u);
+            }
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Experiment",
+                std::string("Bit-Depth Experiment ") + (active_after ? "ON" : "OFF") +
+                " | Target: " + std::to_string(bits_after) + "-bit | TPDF Dither: " +
+                (dither_after ? "ON" : "OFF"));
+        }
     }
     else if (action == "test_sweep" || action == "sweep_test") {
         std::string sw_action = webview::detail::json_parse(json, "sweep_action", 0);
@@ -654,8 +1186,11 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         if (JsonGetInt(json, "signal_type", sig_type)) {
             g_State.test_signal_type.store(sig_type);
         }
+        bool auto_loop = false;
+        bool has_loop = JsonGetBool(json, "auto_loop", auto_loop);
 
         if (sw_action == "stop" || sw_action == "pause") {
+            g_State.sweep_auto_loop.store(false);
             g_State.sweep_running.store(false);
             g_State.sweep_active_channel.store(-1);
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "SweepTest", "5.1 acoustic sweep paused/idle");
@@ -663,12 +1198,12 @@ void HandleNativeCommand(const std::string& raw_json_str) {
             if (ch_idx < 0) ch_idx = 0;
             // Set test_level_dbfs BEFORE activating sweep channel so audio thread never reads stale level
             g_State.test_level_dbfs.store(lvl);
+            g_State.sweep_auto_loop.store(has_loop ? auto_loop : false);
             g_State.sweep_active_channel.store(ch_idx);
             g_State.sweep_running.store(true);
             if (!g_AudioCapture.IsRunning()) {
                 g_AudioCapture.Start();
                 g_State.is_streaming.store(true);
-                g_State.state.store(ht306::ConnectionState::STREAMING);
             }
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "SweepTest", "Acoustic test signal (" + std::to_string(g_State.test_signal_type.load()) + ") active on channel " + std::to_string(ch_idx));
         }
@@ -721,8 +1256,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         EnqueuePolicyAction(next_override ? PolicyCmd::DEBUG_ON : PolicyCmd::DEBUG_OFF);
     }
     else if (action == "reboot_bootsel") {
-        bool ok = g_UsbTransport.RebootBootsel();
-        g_State.AddLog(ok ? ht306::LogLevel::LOG_WARN : ht306::LogLevel::LOG_ERROR, "RP2350", ok ? "Rebooted RP2350 to BOOTSEL mode via CDC-ACM 1200 baud touch" : "Failed to reboot RP2350 to BOOTSEL");
+        (void)g_UsbTransport.RebootBootsel();
     }
     else if (action == "set_profile") {
         std::string prof = webview::detail::json_parse(json, "profile", 0);
@@ -730,37 +1264,158 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         if (!prof.empty()) {
             g_State.UpdateSettings([&](ht306::AppSettings& s) {
                 s.active_profile = prof;
-                for (int i = 0; i < 6; ++i) s.routing_map[i] = i;
-                if (prof.find("Movie") != std::string::npos) {
-                    float t[6] = {0.0f, 0.0f, 1.5f, 3.0f, 0.0f, 0.0f};
+                s.active_custom_profile_id.clear();
+                for (int i = 0; i < 6; ++i) {
+                    s.routing_map[i] = i;
+                    s.mutes[i] = false;
+                    s.solos[i] = false;
+                    s.phase_inverts[i] = false;
+                }
+                if (prof.find("Cinema") != std::string::npos || prof.find("Movie") != std::string::npos) {
+                    float t[6] = {0.0f, 0.0f, 1.5f, 1.5f, 0.0f, 0.0f};
                     for (int i = 0; i < 6; ++i) s.trims[i] = t[i];
                     s.bit_perfect_mode = false;
                     s.limiter_enabled = true;
+                    s.lip_sync_delay_ms = 24;
+                    s.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
+                } else if (prof.find("Flat") != std::string::npos) {
+                    for (int i = 0; i < 6; ++i) s.trims[i] = 0.0f;
+                    s.master_volume_db = 0.0f;
+                    s.mute_master = false;
+                    s.bit_perfect_mode = false;
+                    s.limiter_enabled = false;
+                    s.lip_sync_delay_ms = 0;
+                    s.time_alignment_enabled = false;
                     s.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
                 } else if (prof.find("Music") != std::string::npos) {
-                    float t[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                    for (int i = 0; i < 6; ++i) s.trims[i] = t[i];
+                    for (int i = 0; i < 6; ++i) s.trims[i] = 0.0f;
                     s.bit_perfect_mode = false;
                     s.limiter_enabled = true;
+                    s.lip_sync_delay_ms = 0;
                     s.routing_preset = ht306::RoutingPreset::STEREO_UPMIX;
                 } else if (prof.find("Game") != std::string::npos || prof.find("Gaming") != std::string::npos) {
-                    float t[6] = {0.0f, 0.0f, 1.0f, 2.0f, 2.5f, 2.5f};
+                    float t[6] = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f};
                     for (int i = 0; i < 6; ++i) s.trims[i] = t[i];
                     s.bit_perfect_mode = false;
                     s.limiter_enabled = true;
+                    s.lip_sync_delay_ms = 0;
                     s.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
                 } else if (prof.find("Bit-Perfect") != std::string::npos || prof.find("Pass-Through") != std::string::npos || prof.find("bitperfect") != std::string::npos || prof.find("Direct") != std::string::npos) {
-                    float t[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-                    for (int i = 0; i < 6; ++i) s.trims[i] = t[i];
+                    for (int i = 0; i < 6; ++i) s.trims[i] = 0.0f;
+                    s.master_volume_db = 0.0f;
+                    s.mute_master = false;
                     s.bit_perfect_mode = true;
                     s.limiter_enabled = false;
+                    s.experiment_mode = false;
+                    s.lip_sync_delay_ms = 0;
+                    s.time_alignment_enabled = false;
                     s.routing_preset = ht306::RoutingPreset::DISCRETE_1TO1;
                 }
             });
+            if (g_State.GetSettingsSnapshot().bit_perfect_mode) {
+                g_State.telemetry.bit_depth.store(24u);
+            }
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "Profiles", "Activated profile: " + prof);
         }
     }
+    else if (action == "save_custom_profile") {
+        std::string pname = SanitizePresetName(webview::detail::json_parse(json, "name", 0));
+        std::string pid = webview::detail::json_parse(json, "id", 0);
+        if (!pname.empty()) {
+            std::string chosen_id;
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                ht306::CustomDspProfile entry;
+                entry.name = pname;
+                entry.limiter_enabled = s.limiter_enabled;
+                entry.lip_sync_delay_ms = s.lip_sync_delay_ms;
+                for (int i = 0; i < 6; ++i) {
+                    entry.trims[i] = s.trims[i];
+                    entry.mutes[i] = s.mutes[i];
+                    entry.solos[i] = s.solos[i];
+                    entry.phase_inverts[i] = s.phase_inverts[i];
+                }
+                entry.routing_preset = s.routing_preset;
+                entry.experiment_mode = s.experiment_mode;
+                entry.experiment_bit_depth = s.experiment_bit_depth;
+                entry.experiment_dither = s.experiment_dither;
+
+                bool updated = false;
+                for (auto& cp : s.custom_dsp_profiles) {
+                    if ((!pid.empty() && cp.id == pid) || cp.name == pname) {
+                        entry.id = cp.id;
+                        cp = entry;
+                        updated = true;
+                        break;
+                    }
+                }
+                if (!updated) {
+                    entry.id = !pid.empty() ? pid : ("cust_" + std::to_string(GetTickCount64()));
+                    if (s.custom_dsp_profiles.size() >= 12) {
+                        s.custom_dsp_profiles.erase(s.custom_dsp_profiles.begin());
+                    }
+                    s.custom_dsp_profiles.push_back(entry);
+                }
+                s.bit_perfect_mode = false;
+                s.active_profile = "Custom";
+                s.active_custom_profile_id = entry.id;
+                chosen_id = entry.id;
+            });
+            SaveConfigToDisk();
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Profiles", "Saved custom DSP profile: " + pname + " (" + chosen_id + ")");
+        }
+    }
+    else if (action == "apply_custom_profile") {
+        std::string pid = webview::detail::json_parse(json, "id", 0);
+        std::string pname = SanitizePresetName(webview::detail::json_parse(json, "name", 0));
+        bool found = false;
+        g_State.UpdateSettings([&](ht306::AppSettings& s) {
+            for (const auto& cp : s.custom_dsp_profiles) {
+                if ((!pid.empty() && cp.id == pid) || (!pname.empty() && cp.name == pname)) {
+                    s.bit_perfect_mode = false;
+                    s.active_profile = "Custom";
+                    s.active_custom_profile_id = cp.id;
+                    s.limiter_enabled = cp.limiter_enabled;
+                    s.lip_sync_delay_ms = cp.lip_sync_delay_ms;
+                    for (int i = 0; i < 6; ++i) {
+                        s.trims[i] = cp.trims[i];
+                        s.mutes[i] = cp.mutes[i];
+                        s.solos[i] = cp.solos[i];
+                        s.phase_inverts[i] = cp.phase_inverts[i];
+                    }
+                    s.routing_preset = cp.routing_preset;
+                    s.experiment_mode = cp.experiment_mode;
+                    s.experiment_bit_depth = cp.experiment_bit_depth;
+                    s.experiment_dither = cp.experiment_dither;
+                    found = true;
+                    break;
+                }
+            }
+        });
+        if (found) {
+            auto snap = g_State.GetSettingsSnapshot();
+            g_State.telemetry.bit_depth.store(snap.experiment_mode ? static_cast<uint32_t>(snap.experiment_bit_depth) : 24u);
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Profiles", "Applied custom DSP profile: " + (!pname.empty() ? pname : pid));
+        }
+    }
+    else if (action == "delete_custom_profile") {
+        std::string pid = webview::detail::json_parse(json, "id", 0);
+        std::string pname = SanitizePresetName(webview::detail::json_parse(json, "name", 0));
+        g_State.UpdateSettings([&](ht306::AppSettings& s) {
+            s.custom_dsp_profiles.erase(
+                std::remove_if(s.custom_dsp_profiles.begin(), s.custom_dsp_profiles.end(),
+                    [&](const ht306::CustomDspProfile& cp) {
+                        return (!pid.empty() && cp.id == pid) || (!pname.empty() && cp.name == pname);
+                    }),
+                s.custom_dsp_profiles.end());
+            if (!pid.empty() && s.active_custom_profile_id == pid) {
+                s.active_custom_profile_id.clear();
+            }
+        });
+        SaveConfigToDisk();
+        g_State.AddLog(ht306::LogLevel::LOG_INFO, "Profiles", "Deleted custom DSP profile");
+    }
     else if (action == "set_routing_preset") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         std::string preset = webview::detail::json_parse(json, "preset", 0);
         if (preset == "standard" || preset == "discrete") {
             g_State.UpdateSettings([](ht306::AppSettings& s) {
@@ -779,7 +1434,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         } else if (preset == "all-stereo") {
             g_State.UpdateSettings([](ht306::AppSettings& s) {
                 s.routing_preset = ht306::RoutingPreset::DUAL_MONO;
-                int m[6] = { 0, 1, 0, 1, 0, 1 };
+                int m[6] = { 0, 1, 2, 3, 4, 5 };
                 for (int i = 0; i < 6; ++i) s.routing_map[i] = m[i];
             });
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Applied routing preset: all-stereo (Dual Mono)");
@@ -794,6 +1449,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
     }
     else if (action == "set_routing") {
         auto cur_settings = g_State.GetSettingsSnapshot();
+        if (cur_settings.bit_perfect_mode) return;
         int parsed_map[6];
         for (int i = 0; i < 6; ++i) {
             parsed_map[i] = cur_settings.routing_map[i];
@@ -808,11 +1464,121 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "swap_surround_channels") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         g_State.UpdateSettings([](ht306::AppSettings& s) {
             std::swap(s.routing_map[4], s.routing_map[5]);
-            std::swap(s.trims[4], s.trims[5]);
         });
         g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Swapped surround channels (SL <-> SR)");
+    }
+    else if (action == "set_output_topology") {
+        std::string topo_str = webview::detail::json_parse(json, "topology", 0);
+        ht306::OutputTopology next_topo = ht306::OutputTopology::TOPO_5_1;
+        if (ht306::ParseOutputTopology(topo_str, next_topo)) {
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                s.output_topology = next_topo;
+            });
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", std::string("Output channel topology: ") + ht306::OutputTopologyToString(next_topo));
+        }
+    }
+    else if (action == "set_time_alignment") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
+        bool ta = false;
+        if (JsonGetBool(json, "enabled", ta) || JsonGetBool(json, "time_alignment_enabled", ta)) {
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                s.time_alignment_enabled = ta;
+            });
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", ta ? "Time-Alignment (343 m/s) enabled" : "Time-Alignment disabled (0.0 ms)");
+        }
+    }
+    else if (action == "reset_routing_layout") {
+        g_State.UpdateSettings([](ht306::AppSettings& s) {
+            s.output_topology = ht306::OutputTopology::TOPO_5_1;
+            s.time_alignment_enabled = false;
+            float d_def[6] = { 2.50f, 2.50f, 2.50f, 2.50f, 2.50f, 2.50f };
+            float a_def[6] = { -45.0f, 45.0f, 0.0f, -25.0f, -135.0f, 135.0f };
+            for (int i = 0; i < 6; ++i) {
+                s.speaker_distances_m[i] = d_def[i];
+                s.speaker_angles_deg[i] = a_def[i];
+                s.routing_map[i] = i;
+            }
+        });
+        g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Reset routing layout & spatial coordinates to default 5.1");
+    }
+    else if (action == "set_language") {
+        std::string lang = webview::detail::json_parse(json, "lang", 0);
+        if (lang == "id" || lang == "en" || lang == "ja") {
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                s.ui_language = lang;
+            });
+            SaveConfigToDisk();
+        }
+    }
+    else if (action == "set_speaker_layout") {
+        auto cur_settings = g_State.GetSettingsSnapshot();
+        float dists[6];
+        float angles[6];
+        for (int i = 0; i < 6; ++i) {
+            dists[i] = cur_settings.speaker_distances_m[i];
+            angles[i] = cur_settings.speaker_angles_deg[i];
+        }
+        bool has_d = ParseFloatArray6(json, "distances_m", dists);
+        bool has_a = ParseFloatArray6(json, "angles_deg", angles);
+        if (has_d || has_a) {
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                for (int i = 0; i < 6; ++i) {
+                    if (has_d) s.speaker_distances_m[i] = (std::clamp)(dists[i], 0.50f, 8.00f);
+                    if (has_a) s.speaker_angles_deg[i] = (std::clamp)(angles[i], -180.0f, 180.0f);
+                }
+            });
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Speaker spatial distances & time-alignment updated");
+        }
+    }
+    else if (action == "save_speaker_preset") {
+        std::string pname = SanitizePresetName(webview::detail::json_parse(json, "name", 0));
+        if (!pname.empty()) {
+            auto cur_settings = g_State.GetSettingsSnapshot();
+            ht306::CustomSpeakerPreset entry;
+            entry.name = pname;
+            for (int i = 0; i < 6; ++i) {
+                entry.distances_m[i] = cur_settings.speaker_distances_m[i];
+                entry.angles_deg[i] = cur_settings.speaker_angles_deg[i];
+            }
+            if (ParseFloatArray6(json, "distances_m", entry.distances_m)) {
+                for (int i = 0; i < 6; ++i) entry.distances_m[i] = (std::clamp)(entry.distances_m[i], 0.50f, 8.00f);
+            }
+            if (ParseFloatArray6(json, "angles_deg", entry.angles_deg)) {
+                for (int i = 0; i < 6; ++i) entry.angles_deg[i] = (std::clamp)(entry.angles_deg[i], -180.0f, 180.0f);
+            }
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                for (int i = 0; i < 6; ++i) {
+                    s.speaker_distances_m[i] = entry.distances_m[i];
+                    s.speaker_angles_deg[i] = entry.angles_deg[i];
+                }
+                bool updated = false;
+                for (auto& p : s.custom_speaker_presets) {
+                    if (p.name == entry.name) { p = entry; updated = true; break; }
+                }
+                if (!updated) {
+                    if (s.custom_speaker_presets.size() >= 8) s.custom_speaker_presets.erase(s.custom_speaker_presets.begin());
+                    s.custom_speaker_presets.push_back(entry);
+                }
+            });
+            SaveConfigToDisk();
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Saved custom speaker layout preset: " + pname);
+        }
+    }
+    else if (action == "delete_speaker_preset") {
+        std::string pname = SanitizePresetName(webview::detail::json_parse(json, "name", 0));
+        if (!pname.empty()) {
+            g_State.UpdateSettings([&](ht306::AppSettings& s) {
+                s.custom_speaker_presets.erase(
+                    std::remove_if(s.custom_speaker_presets.begin(), s.custom_speaker_presets.end(),
+                        [&](const ht306::CustomSpeakerPreset& p) { return p.name == pname; }),
+                    s.custom_speaker_presets.end());
+            });
+            SaveConfigToDisk();
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Routing", "Deleted custom speaker layout preset: " + pname);
+        }
     }
     else if (action == "set_device" || action == "set_audio_device") {
         int dev_idx = 0;
@@ -826,31 +1592,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
             }
         }
     }
-    else if (action == "set_format_mode") {
-        int fmt = 0;
-        std::string str_mode = webview::detail::json_parse(json, "format_mode", 0);
-        if (!str_mode.empty()) {
-            if (str_mode == "0" || str_mode == "auto" || str_mode == "Auto: Windows" || str_mode == "Auto") {
-                fmt = 0;
-            } else if (str_mode == "1" || str_mode == "best" || str_mode == "Best") {
-                fmt = 1;
-            } else if (str_mode == "2" || str_mode == "adaptive" || str_mode == "Adaptive") {
-                fmt = 2;
-            } else if (str_mode == "3" || str_mode == "manual" || str_mode == "Manual") {
-                fmt = 3;
-            } else {
-                try { fmt = std::stoi(str_mode); } catch (...) {}
-            }
-        } else {
-            JsonGetInt(json, "mode", fmt);
-        }
-        if (fmt < 0) fmt = 0;
-        if (fmt > 3) fmt = 3;
-        g_State.UpdateSettings([&](ht306::AppSettings& s) {
-            s.format_mode = fmt;
-        });
-        g_State.AddLog(ht306::LogLevel::LOG_INFO, "Format", "Format mode set to " + std::to_string(fmt));
-    }
     else if (action == "select_sample_rate" || action == "set_sample_rate") {
         std::string mode = webview::detail::json_parse(json, "mode", 0);
         int rate = 0;
@@ -861,7 +1602,10 @@ void HandleNativeCommand(const std::string& raw_json_str) {
 
         ht306::SampleRatePreference pref = ht306::SampleRatePreference::LOCK_96K;
         std::string label = "96 kHz (Lock)";
-        if (mode_lower == "48k" || mode_lower == "48000" || mode_lower == "lock_48k" || (mode_lower.empty() && rate == 48000)) {
+        if (mode_lower == "auto") {
+            pref = ht306::SampleRatePreference::AUTO;
+            label = "Auto (<=96 kHz)";
+        } else if (mode_lower == "48k" || mode_lower == "48000" || mode_lower == "lock_48k" || (mode_lower.empty() && rate == 48000)) {
             pref = ht306::SampleRatePreference::LOCK_48K;
             label = "48 kHz (Lock)";
         }
@@ -871,6 +1615,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         g_State.AddLog(ht306::LogLevel::LOG_INFO, "Format", "Sample rate mode: " + label);
     }
     else if (action == "set_limiter") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         bool lim = true;
         if (JsonGetBool(json, "limiter_enabled", lim) || JsonGetBool(json, "enabled", lim) || JsonGetBool(json, "limiter", lim)) {
             g_State.UpdateSettings([&](ht306::AppSettings& s) {
@@ -880,6 +1625,7 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "set_lipsync" || action == "set_delay") {
+        if (g_State.GetSettingsSnapshot().bit_perfect_mode) return;
         int delay = 0;
         if (JsonGetInt(json, "lip_sync_delay_ms", delay) || JsonGetInt(json, "delay_ms", delay) || JsonGetInt(json, "lipsync_ms", delay) || JsonGetInt(json, "delay", delay)) {
             if (delay < 0) delay = 0;
@@ -890,17 +1636,20 @@ void HandleNativeCommand(const std::string& raw_json_str) {
             g_State.AddLog(ht306::LogLevel::LOG_INFO, "DSP", "Lip-sync delay set to " + std::to_string(delay) + " ms");
         }
     }
-    else if (action == "factory_reset") {
+    else if (action == "factory_reset" || action == "reset_defaults") {
         g_State.UpdateSettings([](ht306::AppSettings& s) {
             s = ht306::AppSettings();
         });
         g_State.sample_rate_mode.store(ht306::SampleRatePreference::LOCK_96K);
         g_State.SelectDeviceByIndex(0);
+        SaveConfigToDisk();
         EnqueuePolicyAction(PolicyCmd::NONE, static_cast<int>(ht306::SampleRatePreference::LOCK_96K), true);
         g_State.AddLog(ht306::LogLevel::LOG_WARN, "Config", "Settings reset to factory defaults");
     }
     else if (action == "save_config") {
-        g_State.AddLog(ht306::LogLevel::LOG_INFO, "Config", "Configuration saved & synced to hardware bridge");
+        bool ok = SaveConfigToDisk();
+        g_State.AddLog(ok ? ht306::LogLevel::LOG_INFO : ht306::LogLevel::LOG_WARN, "Config",
+            ok ? "Configuration saved to %APPDATA%\\HT306Bridge\\config.json" : "Failed to save config.json");
     }
     else if (action == "reset_buffer") {
         g_State.telemetry.underrun_count.store(0);
@@ -911,6 +1660,32 @@ void HandleNativeCommand(const std::string& raw_json_str) {
     }
     else if (action == "clear_logs") {
         g_State.ClearLogs();
+    }
+    else if (action == "set_vu_log_stream") {
+        bool rec = false;
+        if (JsonGetBool(json, "enabled", rec)) {
+            g_State.record_vu_in_log.store(rec);
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "CDC",
+                rec ? "Recording live [VU 5.1] stream into terminal buffer enabled"
+                    : "Recording live [VU 5.1] stream into terminal buffer disabled (pinned strip active)");
+        }
+    }
+    else if (action == "open_log_folder") {
+        FlushDiskLogs(true);
+        std::string logs_dir = GetLogsDirPath(true);
+        if (!logs_dir.empty()) {
+            ShellExecuteA(NULL, "open", logs_dir.c_str(), NULL, NULL, SW_SHOWNORMAL);
+        }
+    }
+    else if (action == "export_logs") {
+        std::string exp_path = ExportLogsSnapshotFile();
+        if (!exp_path.empty()) {
+            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Config", "Exported diagnostic log snapshot: " + exp_path);
+            std::string arg = "/select,\"" + exp_path + "\"";
+            ShellExecuteA(NULL, "open", "explorer.exe", arg.c_str(), NULL, SW_SHOWNORMAL);
+        } else {
+            g_State.AddLog(ht306::LogLevel::LOG_WARN, "Config", "Failed to export diagnostic log file");
+        }
     }
     else if (action == "window_minimize") {
         if (g_pWebview) {
@@ -946,10 +1721,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         }
     }
     else if (action == "app_ready") {
-        if (!g_AudioCapture.IsRunning()) {
-            g_AudioCapture.Start();
-            g_State.is_streaming.store(true);
-        }
         g_UsbTransport.TriggerCheck();
         // Preempt any prior post-boot trim thread cleanly so rapid/duplicate app_ready never blocks UI thread
         uint32_t my_gen = 0;
@@ -1115,6 +1886,7 @@ void TelemetryLoop() {
     std::string last_com_port;
     std::string last_hb;
     uint64_t last_log_rev = UINT64_MAX;
+    uint64_t last_live_vu_rev = UINT64_MAX;
     uint64_t last_settings_rev = UINT64_MAX;
     uint64_t last_devices_rev = UINT64_MAX;
     ht306::audio::AudioDriverStatus cached_drv_status{};
@@ -1126,10 +1898,13 @@ void TelemetryLoop() {
     std::string last_drv_name;
     uint32_t last_out_rate = 0;
     uint32_t last_in_rate = 0;
+    uint32_t last_bit_depth = 24;
     bool last_rate_clamped = false;
     uint8_t last_sr_mode = 255;
     uint8_t last_cap_path = 255;
     int last_dev_idx = -1;
+    bool last_sweep_run = false;
+    int last_sweep_ch = -1;
 
     while (g_Running.load()) {
         HWND main_hwnd = g_MainHwnd.load(std::memory_order_acquire);
@@ -1141,6 +1916,8 @@ void TelemetryLoop() {
         if (!g_Running.load() || !g_pWebview) continue;
 
         counter++;
+
+        FlushDiskLogs(false);
 
         main_hwnd = g_MainHwnd.load(std::memory_order_acquire);
         bool is_hidden = (main_hwnd != NULL) && (!IsWindowVisible(main_hwnd) || IsIconic(main_hwnd));
@@ -1173,19 +1950,21 @@ void TelemetryLoop() {
                 last_drv_default = cached_drv_status.is_default;
                 last_drv_debug = cached_drv_debug;
                 last_drv_name = cached_drv_status.endpoint_name;
-                EnqueuePolicyAction(PolicyCmd::NONE, -1, true);
                 drv_changed = true;
             }
         }
 
         const uint64_t cur_log_rev = g_State.GetLogRevision();
+        uint64_t cur_live_vu_rev = 0;
+        const std::string live_vu_line = g_State.GetLiveVuSerialSnapshot(&cur_live_vu_rev);
         const uint64_t cur_settings_rev = g_State.GetSettingsRevision();
         const uint64_t cur_devices_rev = g_State.GetDevicesRevision();
         const bool logs_changed = (cur_log_rev != last_log_rev) || force_full;
+        const bool live_vu_changed = (cur_live_vu_rev != last_live_vu_rev) || force_full;
         const bool settings_changed = (cur_settings_rev != last_settings_rev) || force_full;
         const bool devices_changed = (cur_devices_rev != last_devices_rev) || force_full;
         const bool send_driver = drv_changed || force_full;
-        const bool fast_dirty = active_stream || force_full || drv_changed || logs_changed ||
+        const bool fast_dirty = active_stream || force_full || drv_changed || logs_changed || live_vu_changed ||
                                 settings_changed || devices_changed ||
                                 g_TelemetryDirty.exchange(false);
 
@@ -1204,6 +1983,8 @@ void TelemetryLoop() {
         uint8_t cur_sr_mode = static_cast<uint8_t>(cur_sr_enum);
         uint8_t cur_cap_path = static_cast<uint8_t>(cur_cap_enum);
         int cur_dev_idx = g_State.active_device_index.load();
+        bool cur_sweep_run = g_State.sweep_running.load();
+        int cur_sweep_ch = g_State.sweep_active_channel.load();
 
         bool hw_changed = (cur_detected != last_detected) ||
                           (cur_usb_open != last_usb_open) ||
@@ -1211,10 +1992,13 @@ void TelemetryLoop() {
                           (cur_hb != last_hb) ||
                           (cur_out_rate != last_out_rate) ||
                           (cur_in_rate != last_in_rate) ||
+                          (cur_bit_depth != last_bit_depth) ||
                           (cur_rate_clamped != last_rate_clamped) ||
                           (cur_sr_mode != last_sr_mode) ||
                           (cur_cap_path != last_cap_path) ||
-                          (cur_dev_idx != last_dev_idx);
+                          (cur_dev_idx != last_dev_idx) ||
+                          (cur_sweep_run != last_sweep_run) ||
+                          (cur_sweep_ch != last_sweep_ch);
         bool should_push = fast_dirty || hw_changed;
 
         if (!should_push) {
@@ -1229,14 +2013,18 @@ void TelemetryLoop() {
         last_com_port = cur_com;
         last_hb = cur_hb;
         last_log_rev = cur_log_rev;
+        last_live_vu_rev = cur_live_vu_rev;
         last_settings_rev = cur_settings_rev;
         last_devices_rev = cur_devices_rev;
         last_out_rate = cur_out_rate;
         last_in_rate = cur_in_rate;
+        last_bit_depth = cur_bit_depth;
         last_rate_clamped = cur_rate_clamped;
         last_sr_mode = cur_sr_mode;
         last_cap_path = cur_cap_path;
         last_dev_idx = cur_dev_idx;
+        last_sweep_run = cur_sweep_run;
+        last_sweep_ch = cur_sweep_ch;
 
         // Always report DISCONNECTED when hardware is not detected
         std::string state_str = "DISCONNECTED";
@@ -1280,11 +2068,23 @@ void TelemetryLoop() {
            << "\"pio_ready\":" << (hw.pio_ready ? "true" : "false") << ","
            << "\"mux_high\":" << (hw.mux_high ? "true" : "false") << ","
            << "\"dsp_locked\":" << (hw.dsp_locked ? "true" : "false") << ","
+           << "\"pll_freq_hz\":" << hw.pll_freq_hz << ","
+           << "\"fw_version\":\"" << EscapeJsonString(hw.fw_version) << "\","
            << "\"heartbeat_text\":\"" << EscapeJsonString(hw.last_heartbeat_text) << "\""
            << "},"
            << "\"telemetry\":{"
            << "\"throughput_kbs\":" << cur_throughput << ","
            << "\"underrun_count\":" << cur_underruns << ","
+           << "\"i2s_underrun_count\":" << g_State.telemetry.i2s_underrun_count.load() << ","
+           << "\"usb_queued_blocks\":" << g_State.telemetry.usb_queued_blocks.load() << ","
+           << "\"usb_ring_capacity\":" << g_State.telemetry.usb_ring_capacity.load() << ","
+           << "\"asrc_drift_ppm\":" << SafeJsonFloat(g_State.telemetry.asrc_drift_ppm.load(), 0.0f) << ","
+           << "\"codec_compression_pct\":" << SafeJsonFloat(g_State.telemetry.codec_compression_pct.load(), 100.0f) << ","
+           << "\"sweep_running\":" << (cur_sweep_run ? "true" : "false") << ","
+           << "\"sweep_active_channel\":" << cur_sweep_ch << ","
+           << "\"sweep_auto_loop\":" << (g_State.sweep_auto_loop.load() ? "true" : "false") << ","
+           << "\"test_signal_type\":" << g_State.test_signal_type.load() << ","
+           << "\"test_level_dbfs\":" << SafeJsonFloat(g_State.test_level_dbfs.load(), -20.0f) << ","
            << "\"sample_rate\":" << cur_out_rate << ","
            << "\"input_sample_rate\":" << cur_in_rate << ","
            << "\"bit_depth\":" << cur_bit_depth << ","
@@ -1315,14 +2115,28 @@ void TelemetryLoop() {
             ss << "]";
         }
 
+        if (live_vu_changed) {
+            ss << ",\"live_vu_line\":\"" << EscapeJsonString(live_vu_line) << "\"";
+        }
+
         if (logs_changed) {
-            auto recent_logs = g_State.GetRecentLogsSnapshot(50);
+            auto recent_logs = g_State.GetRecentLogsSnapshot(250);
             ss << ",\"logs\":[";
             for (size_t i = 0; i < recent_logs.size(); ++i) {
                 if (i > 0) ss << ",";
                 const auto& entry = recent_logs[i];
-                std::string formatted = entry.subsystem.empty() ? entry.message : ("[" + entry.subsystem + "] " + entry.message);
-                ss << "\"" << EscapeJsonString(formatted) << "\"";
+                const char* lvl_tag = (entry.level == ht306::LogLevel::LOG_ERROR) ? "error"
+                                    : (entry.level == ht306::LogLevel::LOG_WARN) ? "warn"
+                                    : (entry.level == ht306::LogLevel::LOG_DEBUG) ? "debug"
+                                    : "info";
+                ss << "{\"seq\":" << entry.seq
+                   << ",\"t\":\"" << EscapeJsonString(entry.timestamp) << "\""
+                   << ",\"ft\":\"" << EscapeJsonString(entry.full_timestamp) << "\""
+                   << ",\"lvl\":\"" << lvl_tag << "\""
+                   << ",\"sub\":\"" << EscapeJsonString(entry.subsystem) << "\""
+                   << ",\"msg\":\"" << EscapeJsonString(entry.message) << "\""
+                   << ",\"rep\":" << entry.repeat_count
+                   << "}";
             }
             ss << "]";
         }
@@ -1332,12 +2146,19 @@ void TelemetryLoop() {
             ss << ",\"config\":{"
                << "\"mode\":\"" << (settings.bit_perfect_mode ? "bitperfect" : "desktop") << "\","
                << "\"profile\":\"" << EscapeJsonString(settings.active_profile) << "\","
+               << "\"active_custom_profile_id\":\"" << EscapeJsonString(settings.active_custom_profile_id) << "\","
+               << "\"ui_language\":\"" << EscapeJsonString(settings.ui_language) << "\","
+               << "\"output_topology\":\"" << ht306::OutputTopologyToString(settings.output_topology) << "\","
+               << "\"time_alignment_enabled\":" << (settings.time_alignment_enabled ? "true" : "false") << ","
+               << "\"routing_preset\":" << static_cast<int>(settings.routing_preset) << ","
                << "\"master_volume_db\":" << SafeJsonFloat(settings.master_volume_db, 0.0f) << ","
                << "\"mute_master\":" << (settings.mute_master ? "true" : "false") << ","
-               << "\"format_mode\":" << settings.format_mode << ","
                << "\"sample_rate_mode\":\"" << sr_mode_str << "\","
                << "\"limiter_enabled\":" << (settings.limiter_enabled ? "true" : "false") << ","
                << "\"lip_sync_delay_ms\":" << settings.lip_sync_delay_ms << ","
+               << "\"experiment_mode\":" << (settings.experiment_mode ? "true" : "false") << ","
+               << "\"experiment_bit_depth\":" << (std::clamp)(settings.experiment_bit_depth, 1, 24) << ","
+               << "\"experiment_dither\":" << (settings.experiment_dither ? "true" : "false") << ","
                << "\"active_device_index\":" << cur_dev_idx << ","
                << "\"trims_db\":[";
             for (int i = 0; i < 6; ++i) {
@@ -1359,7 +2180,19 @@ void TelemetryLoop() {
             for (int i = 0; i < 6; ++i) {
                 ss << settings.routing_map[i] << (i < 5 ? "," : "");
             }
-            ss << "]}";
+            ss << "],\"speaker_distances_m\":[";
+            for (int i = 0; i < 6; ++i) {
+                ss << SafeJsonFloat((std::clamp)(settings.speaker_distances_m[i], 0.50f, 8.00f), 2.50f) << (i < 5 ? "," : "");
+            }
+            ss << "],\"speaker_angles_deg\":[";
+            for (int i = 0; i < 6; ++i) {
+                ss << SafeJsonFloat((std::clamp)(settings.speaker_angles_deg[i], -180.0f, 180.0f), 0.0f) << (i < 5 ? "," : "");
+            }
+            ss << "],\"custom_speaker_presets\":";
+            WriteCustomSpeakerPresetsJson(ss, settings.custom_speaker_presets);
+            ss << ",\"custom_dsp_profiles\":";
+            WriteCustomDspProfilesJson(ss, settings.custom_dsp_profiles);
+            ss << "}";
         }
         ss << "}";
 
@@ -1466,6 +2299,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         ht306::audio::AudioPolicyManager::Instance().RestorePreviousDefault(g_State);
         ht306::audio::AudioEndpointHelper::EnumerateDevices(g_State);
     }
+    LoadConfigFromDisk();
+    {
+        const uint32_t startup_sr = (g_State.sample_rate_mode.load() == ht306::SampleRatePreference::LOCK_48K) ? 48000u : 96000u;
+        ht306::audio::AudioPolicyManager::Instance().ApplySampleRateToHT306Endpoints(g_State, startup_sr);
+    }
+    LogStartupSnapshot();
+    FlushDiskLogs(true);
     g_UsbTransport.StartWorker();
     g_AudioCapture.Start();
     g_State.is_streaming.store(true);
@@ -1495,10 +2335,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         webview::webview w(false, nullptr);
         g_pWebview = &w;
 
+        HICON hIconBig = NULL;
+        HICON hIconSmall = NULL;
+
         // RAII guard ensures telemetry_thread joins & g_pCoreWebView2 releases BEFORE ~webview() calls CoUninitialize()
         struct WebViewComGuard {
             std::thread& telemetry;
             HDEVNOTIFY& dev_notify;
+            HICON& icon_big;
+            HICON& icon_small;
             ~WebViewComGuard() {
                 SignalShutdown();
                 if (telemetry.joinable()) {
@@ -1515,8 +2360,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                     dev_notify = NULL;
                 }
                 Shell_NotifyIconA(NIM_DELETE, &g_Nid);
+                if (icon_big) { DestroyIcon(icon_big); icon_big = NULL; }
+                if (icon_small) { DestroyIcon(icon_small); icon_small = NULL; }
             }
-        } webview_guard{ telemetry_thread, hDevNotify };
+        } webview_guard{ telemetry_thread, hDevNotify, hIconBig, hIconSmall };
 
         w.set_title("LG HT306 Audio Bridge \xE2\x80\x94 Direct I2S 96kHz Lossless");
         w.set_size(1280, 840, WEBVIEW_HINT_NONE);
@@ -1524,6 +2371,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         HWND hwnd = (HWND)w.get_native_handle(WEBVIEW_NATIVE_HANDLE_KIND_UI_WINDOW);
         g_MainHwnd.store(hwnd, std::memory_order_release);
         if (hwnd) {
+            constexpr WORD kAppIconId = 101;
+            HINSTANCE hInst = GetModuleHandleW(NULL);
+            hIconBig = static_cast<HICON>(LoadImageW(
+                hInst, MAKEINTRESOURCEW(kAppIconId), IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+            hIconSmall = static_cast<HICON>(LoadImageW(
+                hInst, MAKEINTRESOURCEW(kAppIconId), IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+            if (hIconBig) {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hIconBig));
+                SetClassLongPtrW(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(hIconBig));
+            }
+            if (hIconSmall) {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hIconSmall));
+                SetClassLongPtrW(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(hIconSmall));
+            }
+
             EnableImmersiveDarkMode(hwnd);
 
             // Frameless window: remove standard OS caption bar so only the inner UI header displays
@@ -1543,7 +2407,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             g_Nid.uID = 1;
             g_Nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             g_Nid.uCallbackMessage = WM_TRAYICON;
-            g_Nid.hIcon = LoadIconA(NULL, IDI_APPLICATION);
+            g_Nid.hIcon = hIconSmall ? hIconSmall : (hIconBig ? hIconBig : LoadIconA(NULL, IDI_APPLICATION));
             strcpy_s(g_Nid.szTip, sizeof(g_Nid.szTip), "LG HT306 Audio Bridge - 96kHz Lossless");
             Shell_NotifyIconA(NIM_ADD, &g_Nid);
 
@@ -1593,6 +2457,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     // 4. Final cleanup of non-WebView worker threads upon exit
+    (void)SaveConfigToDisk();
+    FlushDiskLogs(true);
     SignalShutdown();
     if (policy_thread.joinable()) {
         policy_thread.join();

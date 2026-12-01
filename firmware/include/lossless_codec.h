@@ -14,7 +14,6 @@ extern "C" {
  */
 #define HT306_SYNC_WORD               0xA55AU
 #define HT306_NUM_CHANNELS            6U      /* FL, FR, C, LFE, SL, SR (5.1) */
-#define HT306_MAX_CHANNELS            8U      /* Ekspansi 7.1 / Atmos */
 #define HT306_SUBFRAME_SAMPLES        48U     /* 0.5 ms pada 96 kHz */
 #define HT306_MAX_SUBFRAME_SAMPLES    96U     /* 1.0 ms pada 96 kHz */
 #define HT306_RICE_ESCAPE_QUOTIENT    15U     /* Batas kuosien unary sebelum escape raw bits */
@@ -66,7 +65,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  sequence;                        /* Offset 4    : Nomor urut paket (0..255) untuk deteksi drop */
     uint8_t  flags;                           /* Offset 5    : Kombinasi HT306_FLAG_* */
     uint8_t  num_frames;                      /* Offset 6    : Jumlah sampel per channel dalam paket (default: 48) */
-    uint8_t  rice_k[HT306_NUM_CHANNELS];      /* Offset 7..12: Parameter Golomb-Rice k (0..30) per channel */
+    uint8_t  rice_k[HT306_NUM_CHANNELS];      /* Offset 7..12: [4:0]=Rice k (0..30), [6:5]=pred_order (O4/O1/O2/O0), [7]=0 */
     uint8_t  payload_crc8;                    /* Offset 13   : CRC-8 (poly 0x07) atas header[2..12] + seluruh payload */
 #if defined(_MSC_VER)
 } HT306_LosslessHeader_t;
@@ -129,6 +128,7 @@ HT306_CodecStatus_t ht306_lossless_decode_frame_ex(
     uint8_t *frames_decoded_out
 );
 
+#if !defined(PICO_BUILD)
 /**
  * Wrapper kompatibilitas ht306_lossless_decode_frame_ex() dengan kapasitas default HT306_MAX_SUBFRAME_SAMPLES.
  */
@@ -139,6 +139,7 @@ HT306_CodecStatus_t ht306_lossless_decode_frame(
     int32_t *i2s32_msb_out,
     uint8_t *frames_decoded_out
 );
+#endif
 
 /**
  * Memperbarui checksum CRC-8 (Polinomial 0x07) secara inkremental dari nilai awal `init`.

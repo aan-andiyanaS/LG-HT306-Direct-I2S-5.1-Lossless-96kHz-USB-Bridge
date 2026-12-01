@@ -25,6 +25,13 @@ This project bypasses that analog bottleneck entirely by injecting **6-Channel D
 * **Overcoming USB 1.1 Full-Speed Limits for `96 kHz / 24-bit 5.1`:** Compresses the raw `1,728.0 KB/s` stream down to an average of **`716.1 KB/s` (`41.4%`)** using an ultra-low latency *Real-Time Lossless Adaptive Order 0/1/2/4 + Wasted-Bits & Escaped Golomb-Rice Codec* (`0 bit error`, `< 0.03 ms` unpacking latency on `Core 1`).
 * **Preserving Stock LG Hardware EQ:** The original **`I2C` (`SDA`/`SCL`)** control lines from the master DVD SoC (**`MediaTek MT1389MH` / `IC501`**) are kept intact so that all **69-Band Hardware Biquad EQ** presets (*Bass Blast, Natural, Pop, Classic, Master Volume*) remain fully controllable via the original LG remote control.
 
+### Visual Overview (Desktop Console & Hardware Integration)
+
+| HT306 Digital DDC Desktop Dashboard (`96 kHz / 24-bit 5.1`) | `RP2350-Zero` Wired to `LG HT306` Mainboard (`IC602`) |
+| :---: | :---: |
+| ![HT306 Digital DDC Desktop Dashboard](docs/images/ht306-dashboard-ui.png) | ![RP2350-Zero Connected to LG HT306 Board](docs/images/ht306-rp2350-hardware.jpg) |
+| *Native C++17 WebView2 bridge console showing live 6-channel VU metering, `96.0 kHz` lossless stream, and micro-ASRC/DMA buffer telemetry.* | *Waveshare `RP2350-Zero` mounted on the green `LG HT306 (EAX63554302)` mainboard, injecting Direct-I2S signals into the `IC602 (Pulsus PS9850)` damping resistor bank.* |
+
 ---
 
 ## 2. How It Works & High-Level Architecture

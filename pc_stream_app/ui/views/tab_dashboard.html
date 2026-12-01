@@ -1,193 +1,116 @@
-<div id="tab-dashboard" class="tab-panel w-full">
-  <div class="w-full max-w-[960px] mx-auto flex flex-col gap-6">
+<section id="tab-dashboard" class="tab-panel is-active">
+  <div class="masthead">
+    <div>
+      <h1 class="hero-title" data-i18n="dash_h1">Output 5.1 Direct-I2S Aktif</h1>
+      <p class="hero-sub" data-i18n="dash_sub">Jalur audio PC lossless ke PS9850 via RP2350 dengan pemantauan level kanal waktu nyata dan attenuator presisi 32-bit float.</p>
+    </div>
+    <div class="rule-grid" style="grid-template-columns:repeat(3, auto);">
+      <div class="col-cell"><span style="font-size:11px; color:var(--color-text-muted);" data-i18n="lbl_rate">Rate</span><span id="dash-rate-readout" class="swiss-meta" style="color:var(--color-text-primary); font-weight:600;">96.0 kHz</span></div>
+      <div class="col-cell"><span style="font-size:11px; color:var(--color-text-muted);" data-i18n="lbl_word">Word</span><span id="dash-word-readout" class="swiss-meta" style="color:var(--color-text-primary); font-weight:600;">24-bit</span></div>
+      <div class="col-cell"><span style="font-size:11px; color:var(--color-text-muted);" data-i18n="lbl_link">Link</span><span id="dash-kbps-readout" class="swiss-meta" style="color:var(--color-status-ok); font-weight:600;">0.0 KB/s</span></div>
+    </div>
+  </div>
 
-    <!-- 1. HEADER: Device Identity & Connection Status (Single Clean Row) -->
-    <header class="flex items-center justify-between pb-4 border-b border-border-subtle">
-      <div class="flex items-center gap-3">
-        <div class="w-8 h-8 rounded-lg bg-surface-2 border border-border flex items-center justify-center text-primary shadow-sm">
-          <span class="material-symbols-outlined text-[19px]">surround_sound</span>
+  <div class="rule-grid dash-top-bar">
+    <div class="rule-cell">
+      <span style="font-size:12px; color:var(--color-text-muted); white-space:nowrap;" data-i18n="dash_rate_lbl">Rate sampling</span>
+      <div class="seg-group" id="dash-rate-group">
+        <button type="button" class="seg-btn is-active" data-rate="96k">96 kHz</button>
+        <button type="button" class="seg-btn" data-rate="48k">48 kHz</button>
+      </div>
+    </div>
+    <div class="rule-cell" style="gap:8px; justify-content:flex-start;">
+      <span style="font-size:12px; color:var(--color-text-muted); white-space:nowrap;" data-i18n="dash_prof_lbl">Profil cepat</span>
+      <div class="seg-group" id="dash-prof-group">
+        <button type="button" class="seg-btn" data-prof="Direct Studio">Direct Studio</button>
+        <button type="button" class="seg-btn is-active-alt" data-prof="Cinema 5.1">Cinema 5.1</button>
+        <button type="button" class="seg-btn" data-prof="Gaming">Gaming</button>
+        <button type="button" class="seg-btn" data-prof="Music">Music</button>
+        <button type="button" class="seg-btn" data-prof="Flat">Flat</button>
+        <select id="dash-custom-select" class="seg-select" aria-label="Custom profiles list"></select>
+      </div>
+    </div>
+    <div class="rule-cell" style="justify-content:flex-end;">
+      <button type="button" id="btn-debug-audio" class="btn-swiss">
+        <span class="live-dot" id="dash-debug-dot" style="background:var(--color-text-muted);"></span>
+        <span id="dash-debug-label" data-i18n="dash_dbg_off">Debug Audio: OFF</span>
+      </button>
+    </div>
+  </div>
+
+  <div class="swiss-box">
+    <div class="swiss-head">
+      <span class="swiss-head-title" data-i18n="dash_vu_hdr">Metering 6-Kanal &amp; Master Bus</span>
+      <span class="swiss-meta" id="dash-capture-badge" data-i18n="dash_vu_meta">Skala linier -60.0 s.d. 0.0 dBFS &middot; I2S Lock stabil</span>
+    </div>
+    <div class="stage-split">
+      <div class="vu-panel">
+        <div class="vu-scale-row">
+          <span class="swiss-meta" style="text-align:right;" data-i18n="dash_col_ch">Kanal</span>
+          <div class="vu-scale-track">
+            <span class="scale-tick" style="left:20%;">-48</span>
+            <span class="scale-tick" style="left:40%;">-36</span>
+            <span class="scale-tick" style="left:60%;">-24</span>
+            <span class="scale-tick" style="left:80%;">-12</span>
+            <span class="scale-tick" style="left:90%; color:var(--color-status-warn);">-6</span>
+            <span class="scale-tick" style="right:0; transform:none; color:var(--color-status-danger); font-weight:600;">0 dB</span>
+          </div>
+          <span class="swiss-meta" style="text-align:right;" data-i18n="dash_col_lvl">Level</span>
+        </div>
+        <div id="dash-vu-rows"></div>
+      </div>
+
+      <div class="master-panel">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:12px; color:var(--color-text-muted);" data-i18n="dash_vol_master">Volume master</span>
+          <button type="button" id="dash-mute-btn" class="btn-swiss">
+            <svg class="svg-icon-sm" id="dash-mute-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+            <span id="dash-mute-txt" data-i18n="st_active">Aktif</span>
+          </button>
+        </div>
+        <div class="master-readout-box">
+          <div>
+            <span id="dash-master-num" style="font-family:var(--font-mono); font-size:44px; font-weight:700; letter-spacing:-0.04em; font-variant-numeric:tabular-nums;">0.0</span>
+            <span class="swiss-meta" style="font-size:14px;">dB</span>
+          </div>
+          <div id="dash-master-badge" class="swiss-meta" style="color:var(--color-status-ok); margin-top:6px;">Unity Gain (100%)</div>
         </div>
         <div>
-          <div class="flex items-center gap-2">
-            <h1 class="text-base font-semibold text-text-primary tracking-tight">LG HT306 Home Theater</h1>
-            <span id="dash-connected-dot" class="w-2 h-2 rounded-full bg-status-ok animate-pulse" title="Terhubung COM4"></span>
+          <input id="dash-master-slider" type="range" min="-60" max="6" step="0.5" value="0" class="swiss-slider" aria-label="Master volume slider"/>
+          <div style="position:relative; height:16px; margin-top:6px;" class="swiss-meta">
+            <span style="position:absolute; left:0;">-60</span>
+            <span style="position:absolute; left:54.5%; transform:translateX(-50%);">-24</span>
+            <span style="position:absolute; left:72.7%; transform:translateX(-50%);">-12</span>
+            <span style="position:absolute; left:90.9%; transform:translateX(-50%); color:var(--color-text-primary); font-weight:600;">0</span>
+            <span style="position:absolute; right:0;">+6</span>
           </div>
-          <span class="text-xs text-text-muted font-mono">5.1 Surround · Bit-Perfect I2S Bridge</span>
         </div>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <!-- Debug Audio Mode Toggle -->
-        <button id="btn-debug-audio" type="button" class="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface-2 hover:bg-surface-3 border border-border text-xs text-text-secondary hover:text-text-primary transition-colors cursor-pointer" onclick="window.handleDebugAudioToggle ? window.handleDebugAudioToggle(event) : toggleDebugAudio()" title="Aktifkan simulasi audio tanpa RP2350">
-          <span class="material-symbols-outlined text-[14px] text-status-warn" id="dash-debug-audio-icon">bug_report</span>
-          <span id="dash-debug-audio-text">Debug Audio: OFF</span>
-        </button>
-
-        <!-- Master Mute Quick Button -->
-        <button id="master-mute-btn" type="button" class="w-8 h-8 rounded-full bg-surface-2 hover:bg-surface-3 border border-border flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors cursor-pointer" title="Mute Output">
-          <span id="mute-icon" class="material-symbols-outlined text-[17px]">volume_up</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- 2. MASTER CONTROLS BAR: Sample Rate Selector & Sound Profiles (Hanya Kontrol Utama) -->
-    <div class="bg-surface rounded-xl p-4 border border-border-subtle flex flex-col md:flex-row md:items-center justify-between gap-4">
-      
-      <!-- Sample Rate Selector (96k / 48k) -->
-      <div class="flex items-center gap-3">
-        <span class="text-xs font-medium text-text-secondary uppercase tracking-wider">Sample Rate</span>
-        
-        <div class="flex items-center bg-surface-2 p-1 rounded-lg border border-border">
-          <button id="btn-rate-96k" type="button" class="px-3 py-1 rounded-md text-xs font-mono font-medium transition-all bg-primary text-white shadow-sm cursor-pointer" onclick="window.handleSampleRateSelect ? window.handleSampleRateSelect('96k') : setSampleRate('96k')">96 kHz</button>
-          <button id="btn-rate-48k" type="button" class="px-3 py-1 rounded-md text-xs font-mono font-medium transition-all text-text-secondary hover:text-text-primary hover:bg-surface-3 cursor-pointer" onclick="window.handleSampleRateSelect ? window.handleSampleRateSelect('48k') : setSampleRate('48k')">48 kHz</button>
-        </div>
-
-        <!-- Dynamic Feedback Pill -->
-        <span id="dash-rate-feedback" class="text-xs font-mono px-2 py-0.5 rounded bg-surface-2 text-primary font-semibold border border-border-subtle">
-          Terkunci: 96.0 kHz (Studio Master)
-        </span>
-      </div>
-
-      <!-- Quick Sound Profile Selector -->
-      <div class="flex items-center gap-2">
-        <span class="text-xs font-medium text-text-secondary uppercase tracking-wider">Profile</span>
-        <div class="flex items-center bg-surface-2 p-1 rounded-lg border border-border text-xs">
-          <button type="button" class="px-3 py-1 rounded-md bg-surface-3 text-text-primary font-medium transition-all shadow-sm cursor-pointer" onclick="window.handleProfileSelect ? window.handleProfileSelect('Direct', this) : setProfile(this)">Direct Studio</button>
-          <button type="button" class="px-3 py-1 rounded-md text-text-secondary hover:text-text-primary transition-all cursor-pointer" onclick="window.handleProfileSelect ? window.handleProfileSelect('Movie', this) : setProfile(this)">Cinema 5.1</button>
-          <button type="button" class="px-3 py-1 rounded-md text-text-secondary hover:text-text-primary transition-all cursor-pointer" onclick="window.handleProfileSelect ? window.handleProfileSelect('Music', this) : setProfile(this)">Music / Hi-Fi</button>
+        <div class="seg-group" style="display:grid; grid-template-columns:repeat(4,1fr);">
+          <button type="button" class="seg-btn" data-master-snap="-18">-18</button>
+          <button type="button" class="seg-btn" data-master-snap="-12">-12</button>
+          <button type="button" class="seg-btn" data-master-snap="-6">-6</button>
+          <button type="button" class="seg-btn is-active" data-master-snap="0">0 dB</button>
         </div>
       </div>
     </div>
-
-    <!-- 3. THE CORE CANVAS: 6-CHANNEL LIVE VU METERS & MASTER VOLUME -->
-    <section class="bg-surface rounded-2xl p-6 border border-border-subtle shadow-xl flex flex-col gap-6">
-      
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        
-        <!-- LEFT: 6-Channel Live Responsive VU Meters (8 Cols) -->
-        <div class="lg:col-span-8 flex flex-col gap-3.5">
-          
-          <!-- VU dB Scale Header (Aligned with Meter Track) -->
-          <div class="flex items-center justify-between text-[11px] font-mono text-text-muted pl-10 pr-[76px] border-b border-border-subtle pb-1">
-            <span>-48</span>
-            <span>-36</span>
-            <span>-24</span>
-            <span>-12</span>
-            <span>-6</span>
-            <span>-3</span>
-            <span class="text-status-warn">0 dBFS</span>
-          </div>
-
-          <!-- Channel 1: Front Left -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">FL</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-fl" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 72%;"></div>
-              <div id="peak-fl" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 72%;"></div>
-            </div>
-            <span id="val-fl" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-text-muted text-right">-8.5 dB</span>
-          </div>
-
-          <!-- Channel 2: Front Right -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">FR</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-fr" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 70%;"></div>
-              <div id="peak-fr" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 70%;"></div>
-            </div>
-            <span id="val-fr" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-text-muted text-right">-9.1 dB</span>
-          </div>
-
-          <!-- Channel 3: Center -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">C</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-c" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 58%;"></div>
-              <div id="peak-c" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 58%;"></div>
-            </div>
-            <span id="val-c" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-text-muted text-right">-14.2 dB</span>
-          </div>
-
-          <!-- Channel 4: Subwoofer (LFE) -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">LFE</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-lfe" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 84%;"></div>
-              <div id="peak-lfe" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 84%;"></div>
-            </div>
-            <span id="val-lfe" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-primary font-semibold text-right">-3.2 dB</span>
-          </div>
-
-          <!-- Channel 5: Surround Left -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">SL</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-sl" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 45%;"></div>
-              <div id="peak-sl" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 45%;"></div>
-            </div>
-            <span id="val-sl" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-text-muted text-right">-18.0 dB</span>
-          </div>
-
-          <!-- Channel 6: Surround Right -->
-          <div class="flex items-center gap-3 h-6">
-            <span class="w-7 flex-shrink-0 text-xs font-mono font-medium text-text-secondary text-right">SR</span>
-            <div class="flex-1 h-3 bg-surface-2 rounded-full overflow-hidden relative border border-border-subtle">
-              <div id="meter-bar-sr" class="h-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-primary rounded-full transition-all duration-75" style="width: 47%;"></div>
-              <div id="peak-sr" class="absolute top-0 bottom-0 w-0.5 bg-white/70 rounded-full transition-all duration-300 pointer-events-none" style="left: 47%;"></div>
-            </div>
-            <span id="val-sr" class="w-16 min-w-[64px] flex-shrink-0 whitespace-nowrap tabular-nums text-xs font-mono text-text-muted text-right">-17.4 dB</span>
-          </div>
-        </div>
-
-        <!-- RIGHT: Master Volume Level (4 Cols) -->
-        <div class="lg:col-span-4 bg-surface-2 p-5 rounded-xl border border-border flex flex-col justify-between gap-5">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-medium text-text-secondary uppercase tracking-wider">Master Output</span>
-            <span class="text-xs px-2 py-0.5 rounded bg-surface border border-border text-text-secondary font-mono" id="dash-vol-status-badge">Unity 0dB</span>
-          </div>
-
-          <!-- Big Numerical Level Display -->
-          <div class="flex items-baseline justify-center gap-1 py-1">
-            <span id="master-vol-readout" class="text-4xl font-bold font-mono text-text-primary tracking-tight">0.0</span>
-            <span class="text-sm font-mono text-text-secondary">dB</span>
-          </div>
-
-          <!-- Master Slider -->
-          <div class="flex flex-col gap-2">
-            <input type="range" id="master-slider" min="-60" max="6" step="0.5" value="0" class="w-full accent-primary h-1.5 bg-surface rounded-full appearance-none cursor-pointer" />
-            <div class="flex justify-between text-[10px] font-mono text-text-muted">
-              <span>-60 dB</span>
-              <span>-24</span>
-              <span>-12</span>
-              <span class="text-text-primary font-semibold">0 dB</span>
-              <span>+6 dB</span>
-            </div>
-          </div>
-
-          <!-- Quick Volume Snapshots -->
-          <div class="grid grid-cols-4 gap-1.5">
-            <button type="button" class="py-1 rounded bg-surface hover:bg-surface-3 border border-border text-xs font-mono text-text-secondary hover:text-text-primary transition-colors cursor-pointer" onclick="window.setMasterDb ? window.setMasterDb(-18) : setMaster(-18)">-18</button>
-            <button type="button" class="py-1 rounded bg-surface hover:bg-surface-3 border border-border text-xs font-mono text-text-secondary hover:text-text-primary transition-colors cursor-pointer" onclick="window.setMasterDb ? window.setMasterDb(-12) : setMaster(-12)">-12</button>
-            <button type="button" class="py-1 rounded bg-surface hover:bg-surface-3 border border-border text-xs font-mono text-text-secondary hover:text-text-primary transition-colors cursor-pointer" onclick="window.setMasterDb ? window.setMasterDb(-6) : setMaster(-6)">-6</button>
-            <button type="button" class="py-1 rounded bg-primary text-white font-mono text-xs font-medium hover:bg-primary-hover transition-colors cursor-pointer" onclick="window.setMasterDb ? window.setMasterDb(0) : setMaster(0)">0 dB</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. CLEAN FOOTER: Minimal Navigation Hint to Deep Tabs -->
-    <footer class="flex items-center justify-between text-xs text-text-muted px-1">
-      <div class="flex items-center gap-2">
-        <span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-        <span>Lossless Audio Engine Active</span>
-      </div>
-      
-      <div class="flex items-center gap-4">
-        <span>Pengaturan channel trim &amp; delay di <button type="button" onclick="switchTab('mixer')" class="text-text-secondary hover:text-text-primary font-medium underline underline-offset-2 cursor-pointer">Mixer</button></span>
-        <span>·</span>
-        <span>Diagnostik lengkap di <button type="button" onclick="switchTab('log')" class="text-text-secondary hover:text-text-primary font-medium underline underline-offset-2 cursor-pointer">Log</button></span>
-      </div>
-    </footer>
-
   </div>
-</div>
+
+  <div class="swiss-box">
+    <div class="swiss-head">
+      <span class="swiss-head-title" data-i18n="dash_rtm_hdr">Real-Time Monitoring: Bus Stream &amp; Sinkronisasi Jam</span>
+      <span class="swiss-meta" id="dash-rtm-stat">DMA 0/128 Blok &middot; ASRC +0.0 ppm &middot; Codec 100%</span>
+    </div>
+    <div style="display:grid; grid-template-columns:1.5fr 1fr; align-items:stretch;">
+      <div style="padding:10px 14px; border-right:1px solid var(--color-border-subtle); background:var(--color-bg-page);">
+        <canvas id="dash-rtm-canvas" style="width:100%; height:56px; display:block;" aria-label="Real-time bus waveform"></canvas>
+      </div>
+      <div class="rule-grid rule-cols-2" style="border:none;">
+        <div class="col-cell"><span style="font-size:11px; color:var(--color-text-muted);" data-i18n="dash_dsp_lbl">Engine DSP</span><span id="dash-dsp-engine" class="swiss-meta" style="color:var(--color-text-primary); font-weight:600;">SIMD Biquad + Limiter</span></div>
+        <div class="col-cell"><span style="font-size:11px; color:var(--color-text-muted);" data-i18n="dash_align_lbl">Time-alignment</span><span id="dash-align-val" class="swiss-meta" style="color:var(--color-text-muted); font-weight:600;">Nonaktif (0.0 ms)</span></div>
+      </div>
+    </div>
+  </div>
+</section>

@@ -28,9 +28,9 @@ _Static_assert(HT306_RING_BUFFER_BLOCKS >= 8U,
 #endif
 
 /**
- * Block-Indexed Ring Buffer SPSC Wait-Free di SRAM (32 blok x 48 frame x 8 uint32_t).
+ * Block-Indexed Ring Buffer SPSC Wait-Free di SRAM (128 blok x 48 frame x 8 uint32_t).
  *
- * Menggunakan 3 counter blok uint32_t monotonik + masking power-of-2 (& 31U):
+ * Menggunakan 3 counter blok uint32_t monotonik + masking power-of-2 (& 127U):
  * - g_write_blocks      : dinaikkan Core 1 setelah selesai menulis blok & __dmb()
  * - g_dma_queued_blocks : dinaikkan DMA ISR saat kanal DMA diarahkan ke blok ring
  * - g_read_blocks       : dinaikkan DMA ISR HANYA ketika kanal DMA yang memegang blok ring SELESAI
@@ -53,8 +53,8 @@ static volatile uint32_t g_requested_rate            = HT306_SAMPLE_RATE_48000;
 static volatile uint32_t g_stat_underrun_count       = 0U;
 static volatile uint32_t g_stat_overrun_count        = 0U;
 static volatile uint32_t g_stat_blocks_transmitted   = 0U;
-static volatile uint32_t g_stat_total_written_frames = 0U;
 static volatile bool     g_stop_requested            = false;
+static volatile bool     g_host_asrc_active          = false;
 
 #if defined(PICO_BUILD) || defined(PICO_RP2350) || defined(PICO_RP2040)
 typedef struct {
@@ -76,11 +76,10 @@ static HT306_PlayState_t g_play_state = HT306_PLAY_IDLE;
 static uint8_t           g_rate_silence_remaining = 0U;
 static uint32_t          g_pending_switch_rate = HT306_SAMPLE_RATE_48000;
 
-static HT306_ClkDiv_t    g_clkdiv_44k1 = { 26U, 147U };
-static HT306_ClkDiv_t    g_clkdiv_48k  = { 24U, 106U };
-static HT306_ClkDiv_t    g_clkdiv_96k  = { 12U, 53U  };
-static HT306_ClkDiv_t    g_active_clkdiv = { 12U, 53U };
-static int8_t            g_pll_trim_state = 0; /* -1: lambat (+1 frac8), 0: nominal, +1: cepat (-1 frac8) */
+static HT306_ClkDiv_t          g_clkdiv_48k    = { 24U, 0U };
+static HT306_ClkDiv_t          g_clkdiv_96k    = { 12U, 0U };
+static volatile HT306_ClkDiv_t g_active_clkdiv = { 24U, 0U };
+static volatile int8_t         g_pll_trim_state = 0; /* -1: lambat (+step frac8), 0: nominal, +1: cepat (-step frac8) */
 
 static int               g_dma_chan_a = -1;
 static int               g_dma_chan_b = -1;
@@ -121,7 +120,7 @@ static const uint32_t HT306_I2S_LUT_ATTR k_spread_rev8[256] = {
 #undef HT306_SPREAD4
 #undef HT306_SPREAD_BYTE
 
-void HT306_I2S_RAM_FUNC(ht306_interleave_4lanes_to_pio_words)(
+static inline void ht306_interleave_4lanes_inline(
     uint32_t lane0_sample32,
     uint32_t lane1_sample32,
     uint32_t lane2_sample32,
@@ -144,6 +143,16 @@ void HT306_I2S_RAM_FUNC(ht306_interleave_4lanes_to_pio_words)(
                      | (k_spread_rev8[ lane1_sample32         & 0xFFU] << 1U)
                      | (k_spread_rev8[ lane2_sample32         & 0xFFU] << 2U)
                      | (k_spread_rev8[ lane3_sample32         & 0xFFU] << 3U);
+}
+
+void HT306_I2S_RAM_FUNC(ht306_interleave_4lanes_to_pio_words)(
+    uint32_t lane0_sample32,
+    uint32_t lane1_sample32,
+    uint32_t lane2_sample32,
+    uint32_t lane3_sample32,
+    uint32_t pio_words_out[4])
+{
+    ht306_interleave_4lanes_inline(lane0_sample32, lane1_sample32, lane2_sample32, lane3_sample32, pio_words_out);
 }
 
 bool HT306_I2S_RAM_FUNC(ht306_i2s_ring_has_space)(void) {
@@ -182,8 +191,8 @@ size_t HT306_I2S_RAM_FUNC(ht306_i2s_write_frames_6ch)(
 
             /* Mapping 4-lane fisik HT306 ([0]=FL,[1]=FR,[2]=C,[3]=LFE,[4]=SL,[5]=SR):
              * GP4(L)=SL, GP5(L)=FL, GP6(L)=C | GP4(R)=FR, GP5(R)=SR, GP6(R)=LFE */
-            ht306_interleave_4lanes_to_pio_words((uint32_t)f[4], (uint32_t)f[0], (uint32_t)f[2], 0U, &dst[0]);
-            ht306_interleave_4lanes_to_pio_words((uint32_t)f[1], (uint32_t)f[5], (uint32_t)f[3], 0U, &dst[4]);
+            ht306_interleave_4lanes_inline((uint32_t)f[4], (uint32_t)f[0], (uint32_t)f[2], 0U, &dst[0]);
+            ht306_interleave_4lanes_inline((uint32_t)f[1], (uint32_t)f[5], (uint32_t)f[3], 0U, &dst[4]);
         }
 
         const int32_t *last_f = &block_src[(HT306_DMA_BLOCK_FRAMES - 1U) * 6U];
@@ -197,13 +206,11 @@ size_t HT306_I2S_RAM_FUNC(ht306_i2s_write_frames_6ch)(
 
     HT306_MEMORY_BARRIER();
     g_write_blocks = local_write;
-    g_stat_total_written_frames = g_stat_total_written_frames + (uint32_t)num_frames;
     return num_frames;
 }
 
 void HT306_I2S_RAM_FUNC(ht306_i2s_request_sample_rate)(HT306_SampleRate_t new_rate) {
-    if (new_rate != HT306_SAMPLE_RATE_44100 &&
-        new_rate != HT306_SAMPLE_RATE_48000 &&
+    if (new_rate != HT306_SAMPLE_RATE_48000 &&
         new_rate != HT306_SAMPLE_RATE_96000) {
         return;
     }
@@ -220,6 +227,18 @@ void HT306_I2S_RAM_FUNC(ht306_i2s_request_sample_rate)(HT306_SampleRate_t new_ra
 #endif
 }
 
+void HT306_I2S_RAM_FUNC(ht306_i2s_set_host_asrc_active)(bool active) {
+    g_host_asrc_active = active;
+}
+
+bool HT306_I2S_RAM_FUNC(ht306_i2s_is_integer_clock_locked)(void) {
+#if defined(PICO_BUILD) || defined(PICO_RP2350) || defined(PICO_RP2040)
+    return (g_active_clkdiv.div_frac8 == 0U) && (g_pll_trim_state == 0);
+#else
+    return true;
+#endif
+}
+
 #if defined(PICO_BUILD) || defined(PICO_RP2350) || defined(PICO_RP2040)
 static HT306_ClkDiv_t ht306_compute_clkdiv_16_8(uint32_t sys_hz, uint32_t sample_rate) {
     /* 128 siklus PIO per frame stereo; scaled 256x => (sys_hz * 256) / (rate * 128) = (sys_hz * 2) / rate */
@@ -227,6 +246,13 @@ static HT306_ClkDiv_t ht306_compute_clkdiv_16_8(uint32_t sys_hz, uint32_t sample
     HT306_ClkDiv_t res;
     res.div_int   = (uint16_t)(scaled >> 8U);
     res.div_frac8 = (uint8_t)(scaled & 0xFFU);
+    /* Snap ke integer murni bila selisih <= 1/256 (contoh 147.428571 MHz -> exact 12 @ 96k, 24 @ 48k) */
+    if (res.div_frac8 == 255U) {
+        res.div_int = (uint16_t)(res.div_int + 1U);
+        res.div_frac8 = 0U;
+    } else if (res.div_frac8 == 1U) {
+        res.div_frac8 = 0U;
+    }
     return res;
 }
 
@@ -234,26 +260,31 @@ static inline HT306_ClkDiv_t __not_in_flash_func(ht306_clkdiv_for_rate)(HT306_Sa
     if (rate == HT306_SAMPLE_RATE_96000) {
         return g_clkdiv_96k;
     }
-    if (rate == HT306_SAMPLE_RATE_44100) {
-        return g_clkdiv_44k1;
-    }
     return g_clkdiv_48k;
 }
 
 static void __not_in_flash_func(ht306_pll_adjust_symmetrical)(uint32_t queued_blocks) {
+    if (g_host_asrc_active && g_active_clkdiv.div_frac8 == 0U) {
+        if (g_pll_trim_state != 0) {
+            g_pll_trim_state = 0;
+            pio_sm_set_clkdiv_int_frac8(g_pio_instance, g_pio_sm, g_active_clkdiv.div_int, 0U);
+        }
+        return;
+    }
+
     int8_t next_state = g_pll_trim_state;
     if (g_pll_trim_state == 0) {
-        if (queued_blocks < 16U) {
+        if (queued_blocks < 24U) {
             next_state = -1;
-        } else if (queued_blocks > 48U) {
+        } else if (queued_blocks > 104U) {
             next_state = 1;
         }
     } else if (g_pll_trim_state < 0) {
-        if (queued_blocks >= 32U) {
+        if (queued_blocks >= 64U) {
             next_state = 0;
         }
     } else {
-        if (queued_blocks <= 32U) {
+        if (queued_blocks <= 64U) {
             next_state = 0;
         }
     }
@@ -265,24 +296,26 @@ static void __not_in_flash_func(ht306_pll_adjust_symmetrical)(uint32_t queued_bl
     g_pll_trim_state = next_state;
     uint32_t d_int  = g_active_clkdiv.div_int;
     uint8_t  d_frac = g_active_clkdiv.div_frac8;
+    /* Pada 48 kHz (div_int=24, -186 ppm), step=1 hanya memberi -23.3 ppm; step=2 memberi +139.55 ppm sama dgn 96k */
+    const uint8_t step = (d_int >= 20U) ? 2U : 1U;
 
     if (next_state > 0) {
-        /* Host sedikit lebih cepat (+ppm): percepat PIO -1 LSB frac8 (dengan borrow) */
-        if (d_frac == 0U) {
+        /* Host sedikit lebih cepat (+ppm): percepat PIO -step frac8 (dengan borrow) */
+        if (d_frac < step) {
             if (d_int > 1U) {
                 d_int -= 1U;
-                d_frac = 255U;
+                d_frac = (uint8_t)(256U + d_frac - step);
             }
         } else {
-            d_frac = (uint8_t)(d_frac - 1U);
+            d_frac = (uint8_t)(d_frac - step);
         }
     } else if (next_state < 0) {
-        /* Host sedikit lebih lambat (-ppm): perlambat PIO +1 LSB frac8 (dengan carry) */
-        if (d_frac == 255U) {
+        /* Host sedikit lebih lambat (-ppm): perlambat PIO +step frac8 (dengan carry) */
+        if ((uint32_t)d_frac + step >= 256U) {
             d_int += 1U;
-            d_frac = 0U;
+            d_frac = (uint8_t)((uint32_t)d_frac + step - 256U);
         } else {
-            d_frac = (uint8_t)(d_frac + 1U);
+            d_frac = (uint8_t)(d_frac + step);
         }
     }
 
@@ -307,8 +340,8 @@ static bool __not_in_flash_func(ht306_build_fade_out_ramp_block)(void) {
             s[ch] = (uint32_t)faded;
         }
         uint32_t *dst = &g_ramp_block[n * HT306_I2S_WORDS_PER_FRAME];
-        ht306_interleave_4lanes_to_pio_words(s[4], s[0], s[2], 0U, &dst[0]);
-        ht306_interleave_4lanes_to_pio_words(s[1], s[5], s[3], 0U, &dst[4]);
+        ht306_interleave_4lanes_inline(s[4], s[0], s[2], 0U, &dst[0]);
+        ht306_interleave_4lanes_inline(s[1], s[5], s[3], 0U, &dst[4]);
     }
 
     for (uint32_t ch = 0U; ch < 6U; ++ch) {
@@ -363,8 +396,7 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
 
         uint32_t target_rate = (queued > 0U) ? g_ring_block_rate[q & HT306_RING_BUFFER_MASK] : g_requested_rate;
         if (target_rate != g_active_rate &&
-            (target_rate == HT306_SAMPLE_RATE_44100 ||
-             target_rate == HT306_SAMPLE_RATE_48000 ||
+            (target_rate == HT306_SAMPLE_RATE_48000 ||
              target_rate == HT306_SAMPLE_RATE_96000)) {
             if (g_play_state == HT306_PLAY_ACTIVE && !ramp_in_flight && ht306_build_fade_out_ramp_block()) {
                 src = g_ramp_block;
@@ -536,8 +568,8 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate) {
     g_stat_underrun_count       = 0U;
     g_stat_overrun_count        = 0U;
     g_stat_blocks_transmitted   = 0U;
-    g_stat_total_written_frames = 0U;
     g_stop_requested            = false;
+    g_host_asrc_active          = false;
 
 #if defined(PICO_BUILD) || defined(PICO_RP2350) || defined(PICO_RP2040)
     memset(g_ramp_block, 0, sizeof(g_ramp_block));
@@ -565,16 +597,15 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate) {
         g_pio_sm_claimed = true;
     }
 
-    /* 2. Inisialisasi GPIO GP2..GP7 pada Waveshare RP2350-Zero */
+    /* 2. Inisialisasi GPIO GP2..GP7 pada Waveshare RP2350-Zero (8 mA untuk tepi BCK 6.144 MHz yang tajam) */
     for (uint pin = HT306_PIN_I2S_LRCK; pin <= HT306_PIN_I2S_ADATA3; ++pin) {
         pio_gpio_init(g_pio_instance, pin);
         gpio_set_drive_strength(pin, GPIO_DRIVE_STRENGTH_8MA);
     }
     pio_sm_set_consecutive_pindirs(g_pio_instance, g_pio_sm, HT306_PIN_I2S_LRCK, 6U, true);
 
-    /* 3. Prekomputasi divider 16.8 exact untuk 44.1 / 48 / 96 kHz dari clock_get_hz(clk_sys) */
+    /* 3. Prekomputasi divider 16.8 exact untuk 48 / 96 kHz dari clock_get_hz(clk_sys) */
     uint32_t sys_hz = clock_get_hz(clk_sys);
-    g_clkdiv_44k1 = ht306_compute_clkdiv_16_8(sys_hz, HT306_SAMPLE_RATE_44100);
     g_clkdiv_48k  = ht306_compute_clkdiv_16_8(sys_hz, HT306_SAMPLE_RATE_48000);
     g_clkdiv_96k  = ht306_compute_clkdiv_16_8(sys_hz, HT306_SAMPLE_RATE_96000);
     g_active_clkdiv = ht306_clkdiv_for_rate(initial_rate);
@@ -643,8 +674,6 @@ void ht306_i2s_get_stats(HT306_I2SStats_t *stats_out) {
         stats_out->buffered_frames      = (uint32_t)(w - q) * HT306_DMA_BLOCK_FRAMES;
         stats_out->underrun_count       = g_stat_underrun_count;
         stats_out->overrun_count        = g_stat_overrun_count;
-        stats_out->blocks_transmitted   = g_stat_blocks_transmitted;
-        stats_out->total_written_frames = g_stat_total_written_frames;
     }
 }
 

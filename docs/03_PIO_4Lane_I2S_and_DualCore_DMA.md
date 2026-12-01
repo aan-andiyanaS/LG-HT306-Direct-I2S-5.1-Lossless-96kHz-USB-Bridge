@@ -65,7 +65,7 @@ To deliver glitch-free audio without ever disabling global interrupts (`__disabl
 ```mermaid
 flowchart LR
     subgraph CORE0["Core 0 (USB & Control)"]
-        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B)"]
+        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B\n+ EP 0x83 IN Feedback Queue)"]
         REASM["ht306_usb_process_vendor_stream()\n(Bulk memcpy Reassembler)"]
         USB_TASK --> REASM
     end
@@ -81,11 +81,11 @@ flowchart LR
     end
 
     subgraph SPSC2["Wait-Free Queue 2"]
-        PIO_RB["g_pio_ring_buffer[64 Blocks]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[64] + Prefill 32 + __dmb()"]
+        PIO_RB["g_pio_ring_buffer[128 Blocks]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[128] + Prefill 64 + __dmb()"]
     end
 
     subgraph HW_DMA["DMA & PIO0 Hardware"]
-        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL + Soft-Ramp)"]
+        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL / ASRC Lock + Soft-Ramp)"]
         SIL["g_silence_block (Zero Fallback)"]
         PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
         DMA_AB --> PIO_SM
@@ -100,5 +100,8 @@ flowchart LR
    * Both queues (USB Packet Queue `Core 0` $\rightarrow$ `Core 1` and I2S Ring Buffer `Core 1` $\rightarrow$ `DMA_IRQ_0`) rely on independent monotonic write/read counters paired with ARM Cortex-M33 memory barrier instructions (`__dmb()`).
 2. **Deterministic Stack Safety (`Static SRAM Allocation`):**
    * All decoding scratch buffers (`g_core1_decoded_i2s32`) are pre-allocated statically in SRAM, ensuring `Core 1`'s `2 KB` stack remains completely safe from stack overflow.
-3. **Chained Ping-Pong DMA + Hysteretic PLL + Zero-Silence Fallback:**
-   * Two DMA channels (`g_dma_chan_a` and `g_dma_chan_b`) ping-pong back and forth in hardware, with a **32-block pre-fill watermark** (`16 ms @ 96 kHz` / `32 ms @ 48 kHz`) centered in the 64-block ring and a **Schmitt-trigger hysteretic PLL** (`< 16` slow / `> 48` fast $\rightarrow$ return to nominal at `32`). The `[VU 5.1]` CDC log reports `U:` (underrun), `O:` (overrun), and `Q:` (queued blocks). If the host PC stalls audio transmission, the DMA interrupt automatically routes transfers to `g_silence_block` (zeroes), eliminating any pop or buzz sounds through the speakers.
+3. **Chained Ping-Pong DMA + Hysteretic PLL / Closed-Loop Micro-ASRC + Zero-Silence Fallback:**
+   * Two DMA channels (`g_dma_chan_a` and `g_dma_chan_b`) ping-pong back and forth in hardware, with a **64-block pre-fill watermark** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`) centered in the **128-block ring buffer** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`).
+   * **Bit-Perfect Mode (Hardware Hysteretic PLL):** Running off the **`147.428571 MHz`** system clock (`div_int = 12` @ 96 kHz, `div_int = 24` @ 48 kHz, baseline `-186 ppm`), the DMA ISR runs a **Schmitt-trigger hysteretic PLL** (`< 24` slow / `> 104` fast $\rightarrow$ return to nominal at `64`). The trim step adapts per sample rate: **`step = 2` at 48 kHz** (`+139.55 ppm` net, symmetric with 96 kHz) and **`step = 1` at 96 kHz**, keeping both 48 kHz and 96 kHz Bit-Perfect streams lock-stepped without host resampling or queue overflow.
+   * **Desktop Mode (Closed-Loop Micro-ASRC):** RP2350 streams queue telemetry (*feedback packets* + CRC-8) over USB Vendor IN (`EP 0x83`) to the host PC. When `g_host_asrc_active` is set and the PIO divider sits on an integer boundary (`div_frac8 == 0`), the hardware PLL holds its clock fixed while the PC polyphase `RateResampler6Ch` continuously tracks drift.
+   * **Zero-Silence Fallback:** If the host PC stalls audio transmission, the DMA interrupt automatically routes transfers to `g_silence_block` (zeroes), eliminating any pop or buzz sounds through the speakers. The `[VU 5.1]` CDC log reports `U:` (underrun), `O:` (overrun), and `Q:` (queued blocks).
