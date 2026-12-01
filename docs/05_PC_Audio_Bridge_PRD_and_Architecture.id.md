@@ -34,11 +34,11 @@ flowchart TD
     end
 
     subgraph BRIDGE["Aplikasi HT306 PC Audio Bridge (User Space)"]
-        CAP["Klien WASAPI Real-Time Loopback Capture\n(Event-Driven, Buffer < 3 ms, 48k/96k 24-bit PCM)"]
-        ENC["Encoder Real-Time Adaptive Delta-Rice\n(Order 0/1/2/4 + Wasted-Bits, Subframe 48 Sampel, CRC-8)"]
-        USB_TX["Transmitter WinUSB Async Bulk (4-Slot Overlapped)\n(Batch: 10 Subframe / 4096 B, EP 0x03 OUT, <= 680 KiB/s)"]
+        CAP["Klien WASAPI Real-Time Capture\n(Event-Driven, 48k/96k PCM, Micro-ASRC & Lip-Sync 0..200 ms)"]
+        ENC["Encoder Real-Time Adaptive Delta-Rice\n(Order 0/1/2/4 + Wasted-Bits + TPDF Guard, 48 Sampel, CRC-8)"]
+        USB_TX["Transmitter WinUSB Async Bulk (4-Slot Overlapped)\n(Batch: 10 Subframe / 4096 B, EP 0x03 OUT + EP 0x83 IN Feedback)"]
         MON["Klien Diagnostik Serial & Detak Jantung\n(Membaca COM4 CDC ACM, Watermark Buffer & Stats)"]
-        UI["Antarmuka Status HUD / System Tray\n(Sample Rate, Throughput, Volume, Kesehatan Buffer)"]
+        UI["Antarmuka WebView2 / System Tray + config.json\n(Sample Rate, Throughput, Volume, Delay, Kesehatan Buffer)"]
 
         VDEV -->|"Audio Stream"| CAP
         CAP -->|"Frame PCM Mentah"| ENC
@@ -47,11 +47,11 @@ flowchart TD
     end
 
     subgraph RP2350["Hardware USB Bridge Waveshare RP2350-Zero"]
-        EP["WinUSB Bulk Endpoint 0x03 OUT + CDC ACM COM4"]
-        C0["Core 0: Tugas USB & Reassembler Paket 64-Byte"]
+        EP["WinUSB Bulk EP 0x03 OUT / 0x83 IN + CDC ACM"]
+        C0["Core 0: Tugas USB, Feedback Queue & Reassembler 64-Byte"]
         C1["Core 1: Lossless Unpacker (< 0.03 ms di SRAM)"]
-        DMA["DMA Controller Chained Ping-Pong Ring Buffer"]
-        PIO["Mesin PIO0 4-Lane I2S Sinkron (96 kHz)"]
+        DMA["DMA Controller Chained Ping-Pong Ring Buffer (128 Blok)"]
+        PIO["Mesin PIO0 4-Lane I2S Sinkron (48 / 96 kHz)"]
 
         USB_TX -->|"Kabel USB (WinUSB)"| EP
         EP --> C0 --> C1 --> DMA --> PIO
@@ -81,11 +81,11 @@ flowchart TD
 
 ### FR-02: Deteksi Otomatis Perangkat & Transport WinUSB Bulk
 * **Identitas Hardware Target:** `VID: 0x2E8A`, `PID: 0x4306`.
-* **Antarmuka USB:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Bulk Transfer).
+* **Antarmuka USB:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, batch hingga 10 subframe / 4096 B) dan Endpoint `0x83` IN (USB Feedback untuk *closed-loop Micro-ASRC* pada Desktop Mode).
 * **Siklus Hidup Koneksi:**
   - Mendeteksi secara otomatis saat kabel USB RP2350 dipasang atau dicabut.
   - Membuka kembali pipa USB secara otomatis tanpa crash jika kabel sempat terputus.
-  - Menggunakan I/O asinkron non-blocking dengan buffer sirkular.
+  - Menggunakan I/O asinkron non-blocking dengan buffer sirkular dan *drain guard* aman.
 
 ### FR-03: Kompresi Lossless Delta-Rice Real-Time
 * **Ukuran Frame:** 48 sampel per channel per sub-frame (`0,5 ms` pada 96 kHz, `1,0 ms` pada 48 kHz).
@@ -94,11 +94,12 @@ flowchart TD
   [Sync Word: 0xA55A (2B)] [Packet Len (2B)] [Seq (1B)] [Flags (1B)] [NumFrames (1B)]
   [Rice K: 6B] [Payload CRC-8: 1B] [Anchor Samples: 18B] [Bitstream Residuals: ~300-450B]
   ```
-* **Jaminan Bandwidth:** Throughput selalu berada di bawah `850 KB/s` bahkan pada adegan musik orkestra atau ledakan film kompleks (sangat aman di bawah batas fisik USB Full-Speed `1.023 KB/s`).
+* **Jaminan Bandwidth (`<= 680 KiB/s`):** Batas aman USB 1.1 TT dipatok pada `<= 348 B/paket @ 96 kHz` dan `<= 696 B/paket @ 48 kHz`. Selama memenuhi plafon, stream dikirim **24-bit penuh (*bit-exact*)**; pada puncak padat yang melewati plafon, encoder melakukan *step-down* bertahap per 2 bit (`shift_code 1..7`, mis. `22-bit` / `20-bit`) dengan **TPDF dither** dan **histeresis ~60 ms** lalu otomatis kembali ke 24-bit penuh.
 
-### FR-04: Integritas Bit-Perfect & Kontrol Volume
-* **Pass-Through Audiophile:** Pada mode Bit-Perfect, sampel diteruskan murni tanpa perubahan, membiarkan EQ bawaan LG HT306 dan volume hardware Pulsus PS9850 mengatur dinamika suara.
-* **Tracking Slider OS:** Pada mode desktop harian, volume sistem Windows dapat mengendalikan gain secara presisi menggunakan kalkulasi fixed-point Q16.
+### FR-04: Integritas Bit-Perfect, Sinkronisasi & Persistensi
+* **Pass-Through Audiophile (Bit-Perfect Mode):** Sampel diteruskan murni tanpa perubahan gain/DSP/lip-sync delay, sementara sinkronisasi clock dikendalikan oleh **Hysteretic PLL** hardware RP2350 (`48k step=2`, `96k step=1`).
+* **Kontrol Desktop Mode:** Mendukung gain per-kanal, *Studio Surround Shaper*, **AV Lip-Sync Delay (`0–200 ms`, buffer sirkular 6-ch)**, serta **Micro-ASRC** berumpan balik EP `0x83`.
+* **Persistensi Konfigurasi:** Pengaturan aplikasi (mode, profil, `active_device_id`, volume, sample rate mode, limiter, `lip_sync_delay_ms`, routing preset/map, trim/mute/solo/phase) disimpan otomatis ke `%APPDATA%\HT306Bridge\config.json` dan dimuat ulang saat startup.
 
 ### FR-05: Diagnostik Real-Time & Monitor Serial HUD
 * Terhubung secara simultan ke port serial CDC ACM (`COM4`) untuk memantau status hardware RP2350:

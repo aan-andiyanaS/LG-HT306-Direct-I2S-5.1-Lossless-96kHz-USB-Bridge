@@ -8,6 +8,7 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "pico/bootrom.h"
+#include "hardware/clocks.h"
 #include "hardware/sync.h"
 #include "tusb.h"
 #define HT306_MAIN_RAM_FUNC(fn) __not_in_flash_func(fn)
@@ -57,7 +58,7 @@ uint32_t HT306_MAIN_RAM_FUNC(ht306_usb_packet_queue_free_slots)(void) {
     return HT306_PACKET_QUEUE_DEPTH - used;
 }
 
-void HT306_MAIN_RAM_FUNC(ht306_core1_lossless_worker)(void) {
+static void HT306_MAIN_RAM_FUNC(ht306_core1_lossless_worker)(void) {
     while (true) {
         uint32_t w = g_pkt_write_count;
         uint32_t r = g_pkt_read_count;
@@ -177,9 +178,6 @@ static const char *ht306_sample_rate_label(uint32_t rate_hz) {
     if (rate_hz >= 96000U) {
         return "96kHz";
     }
-    if (rate_hz == HT306_SAMPLE_RATE_44100) {
-        return "44.1kHz";
-    }
     return "48kHz";
 }
 
@@ -212,15 +210,14 @@ static void ht306_enter_bootsel_safe(void) {
 }
 
 int main(void) {
-    /* 1. Inisialisasi pin kontrol HT306 (MUX GP8, REMOCON GP9, PIO1 WS2812 GP16) */
+    /* 0. Setel sys_clk = 147.428571 MHz (1032 MHz / 7 / 1) untuk divider PIO I2S integer murni (12 @ 96k, 24 @ 48k) */
+    set_sys_clock_pll(1032000000U, 7U, 1U);
+
+    /* 1. Inisialisasi pin kontrol HT306 (MUX GP8 HIGH, REMOCON GP9 Hi-Z, PIO1 WS2812 GP16) */
     ht306_control_init();
-    ht306_control_set_pc_mode(true);
 
     /* 2. Inisialisasi mesin PIO0 4-Lane I2S & DMA Ping-Pong pada 48 kHz (auto-switch ke 96 kHz saat paket 96k tiba) */
     bool i2s_ok = ht306_i2s_engine_init(HT306_SAMPLE_RATE_48000);
-    if (!i2s_ok) {
-        ht306_control_set_status_led(HT306_STATUS_ERROR_RED);
-    }
 
     /* 3. Inisialisasi TinyUSB Device Stack (CDC Serial + Vendor Bulk) */
     tusb_init();
@@ -235,6 +232,7 @@ int main(void) {
     bool is_streaming = false;
     uint32_t last_heartbeat_ms = 0U;
     uint32_t last_vu_ms = 0U;
+    uint32_t last_fb_ms = 0U;
     uint32_t last_pkt_seen = 0U;
     uint32_t last_audio_activity_ms = 0U;
 
@@ -269,6 +267,21 @@ int main(void) {
             ht306_control_set_status_led(HT306_STATUS_STANDBY_BLUE);
         }
 
+        if (i2s_ok) {
+            const uint32_t fb_interval_ms = is_streaming ? 20U : 100U;
+            if ((uint32_t)(now_ms - last_fb_ms) >= fb_interval_ms) {
+                last_fb_ms = now_ms;
+                HT306_I2SStats_t fb_stats;
+                ht306_i2s_get_stats(&fb_stats);
+                uint16_t queued_blk = (uint16_t)(fb_stats.buffered_frames / HT306_DMA_BLOCK_FRAMES);
+                uint8_t fb_flags =
+                    ((fb_stats.current_sample_rate >= 88200U) ? HT306_FB_FLAG_RATE_96K : 0U) |
+                    (is_streaming ? HT306_FB_FLAG_STREAMING : 0U) |
+                    (ht306_i2s_is_integer_clock_locked() ? HT306_FB_FLAG_INT_CLK_LOCKED : 0U);
+                ht306_usb_send_feedback(queued_blk, HT306_RING_BUFFER_BLOCKS, fb_flags, now_ms);
+            }
+        }
+
         bool cdc_ok = tud_cdc_connected();
         g_cdc_connected = cdc_ok;
         if (cdc_ok) {
@@ -276,15 +289,17 @@ int main(void) {
             if (!banner_sent) {
                 ht306_usb_log("\r\n======================================================\r\n");
                 ht306_usb_log("  LG HT306 Direct-I2S 5.1/7.1 Lossless USB Bridge\r\n");
-                ht306_usb_log("  Target: Waveshare RP2350-Zero (Arm Cortex-M33 @ 150MHz)\r\n");
+                ht306_usb_log("  Target: Waveshare RP2350-Zero (Arm Cortex-M33 @ 147.43MHz Audio-Exact)\r\n");
                 ht306_usb_log("======================================================\r\n");
                 ht306_usb_log("[BOOT] Sistem Siap! Core 0 & Core 1 Berjalan.\r\n");
                 if (i2s_ok) {
-                    ht306_usb_log("[INIT] PIO0 4-Lane I2S Engine: BERHASIL (48/96 kHz Auto-Switch Ready)\r\n");
+                    ht306_usb_log_printf("[INIT] PIO0 4-Lane I2S Engine: BERHASIL (Integer Clock Lock: %s | Ring: %u blok)\r\n",
+                                         ht306_i2s_is_integer_clock_locked() ? "AKTIF" : "NON-INT",
+                                         (unsigned)HT306_RING_BUFFER_BLOCKS);
                     ht306_usb_log("       -> GP2: LRCK (Word Select)\r\n");
                     ht306_usb_log("       -> GP3: BCK  (Bit Clock)\r\n");
-                    ht306_usb_log("       -> GP4: ADATA0 (Front L/R)\r\n");
-                    ht306_usb_log("       -> GP5: ADATA1 (Surround L/R)\r\n");
+                    ht306_usb_log("       -> GP4: ADATA0 (Surround L / Front R)\r\n");
+                    ht306_usb_log("       -> GP5: ADATA1 (Front L / Surround R)\r\n");
                     ht306_usb_log("       -> GP6: ADATA2 (Center / Subwoofer)\r\n");
                 } else {
                     ht306_usb_log("[ERROR] Gagal Inisialisasi PIO0 I2S Engine!\r\n");

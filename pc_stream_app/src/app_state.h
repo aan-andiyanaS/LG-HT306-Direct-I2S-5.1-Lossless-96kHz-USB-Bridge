@@ -11,18 +11,9 @@
 
 namespace ht306 {
 
-enum class ConnectionState {
-    DISCONNECTED = 0,
-    CONNECTING,
-    READY,
-    STREAMING,
-    ERR_STATE
-};
-
 enum class RoutingPreset {
     DISCRETE_1TO1 = 0,
     STEREO_UPMIX,
-    DOWNMIX_71,
     DUAL_MONO
 };
 
@@ -38,6 +29,55 @@ enum class SampleRatePreference : uint8_t {
     LOCK_96K = 1,
     LOCK_48K = 2
 };
+
+enum class OutputTopology : uint8_t {
+    TOPO_2_0 = 0,
+    TOPO_2_1 = 1,
+    TOPO_3_1 = 2,
+    TOPO_4_0 = 3,
+    TOPO_4_1 = 4,
+    TOPO_5_1 = 5
+};
+
+inline uint8_t OutputTopologyToMask(OutputTopology topo) {
+    // Bitmask order: bit 0=FL, 1=FR, 2=C, 3=LFE, 4=SL, 5=SR
+    switch (topo) {
+        case OutputTopology::TOPO_2_0: return 0x03u;
+        case OutputTopology::TOPO_2_1: return 0x0Bu;
+        case OutputTopology::TOPO_3_1: return 0x0Fu;
+        case OutputTopology::TOPO_4_0: return 0x33u;
+        case OutputTopology::TOPO_4_1: return 0x3Bu;
+        case OutputTopology::TOPO_5_1:
+        default: return 0x3Fu;
+    }
+}
+
+inline bool ChannelActiveInTopology(OutputTopology topo, int ch) {
+    if (ch < 0 || ch >= 6) return false;
+    return (OutputTopologyToMask(topo) & (1u << static_cast<unsigned>(ch))) != 0u;
+}
+
+inline const char* OutputTopologyToString(OutputTopology topo) {
+    switch (topo) {
+        case OutputTopology::TOPO_2_0: return "2.0";
+        case OutputTopology::TOPO_2_1: return "2.1";
+        case OutputTopology::TOPO_3_1: return "3.1";
+        case OutputTopology::TOPO_4_0: return "4.0";
+        case OutputTopology::TOPO_4_1: return "4.1";
+        case OutputTopology::TOPO_5_1:
+        default: return "5.1";
+    }
+}
+
+inline bool ParseOutputTopology(const std::string& s, OutputTopology& out) {
+    if (s == "2.0") { out = OutputTopology::TOPO_2_0; return true; }
+    if (s == "2.1") { out = OutputTopology::TOPO_2_1; return true; }
+    if (s == "3.1") { out = OutputTopology::TOPO_3_1; return true; }
+    if (s == "4.0") { out = OutputTopology::TOPO_4_0; return true; }
+    if (s == "4.1") { out = OutputTopology::TOPO_4_1; return true; }
+    if (s == "5.1") { out = OutputTopology::TOPO_5_1; return true; }
+    return false;
+}
 
 struct AudioEndpointInfo {
     std::wstring id;
@@ -59,12 +99,12 @@ struct StreamTelemetry {
     std::atomic<bool> rate_clamped{false};
     std::atomic<CapturePathMode> capture_path{CapturePathMode::DISCONNECTED};
     std::atomic<float> throughput_kbs{0.0f};
-    float latency_ms = 3.8f;
-    float buffer_fill_pct = 62.0f;
-    std::atomic<uint64_t> total_frames{0};
-    std::atomic<uint64_t> total_packets{0};
     std::atomic<uint32_t> underrun_count{0};
-    int link_usage_pct = 68;
+    std::atomic<uint16_t> usb_queued_blocks{0};
+    std::atomic<uint16_t> usb_ring_capacity{128};
+    std::atomic<float> asrc_drift_ppm{0.0f};
+    std::atomic<float> codec_compression_pct{100.0f};
+    std::atomic<uint32_t> i2s_underrun_count{0};
 };
 
 struct HardwareInfo {
@@ -72,13 +112,13 @@ struct HardwareInfo {
     std::string com_port = "";
     uint16_t vid = 0x2E8A;
     uint16_t pid = 0x4306;
-    std::string serial_number = "HT306-RP2350Z-96K";
-    std::string firmware_version = "v1.3.0";
     uint32_t uptime_sec = 0;
     std::string last_heartbeat_text = "Waiting for RP2350...";
     bool pio_ready = false;
     bool mux_high = false;
     bool dsp_locked = false;
+    uint32_t pll_freq_hz = 147430000;
+    std::string fw_version = "RP2350-Direct-I2S";
 };
 
 // Zero-allocation POD DSP snapshot safe for high-frequency AudioCapture MMCSS thread reads
@@ -87,9 +127,12 @@ struct AudioDspSettings {
     bool mute_master = false;
     float master_volume_db = 0.0f;      // -60.0 dB to +6.0 dB
     bool limiter_enabled = true;
+    int lip_sync_delay_ms = 24;         // 0 to 200 ms (Cinema 5.1 default)
+    OutputTopology output_topology = OutputTopology::TOPO_5_1;
+    bool time_alignment_enabled = false;
 
-    // Channel trims (-12dB to +12dB)
-    float trims[6] = { 0.0f, 0.0f, +1.5f, -2.0f, 0.0f, 0.0f };
+    // Channel trims (-12dB to +12dB) — matches Cinema 5.1 default profile
+    float trims[6] = { 0.0f, 0.0f, 1.5f, 1.5f, 0.0f, 0.0f };
     bool mutes[6] = { false, false, false, false, false, false };
     bool solos[6] = { false, false, false, false, false, false };
     bool phase_inverts[6] = { false, false, false, false, false, false };
@@ -98,12 +141,44 @@ struct AudioDspSettings {
     int routing_map[6] = { 0, 1, 2, 3, 4, 5 };
     RoutingPreset routing_preset = RoutingPreset::DISCRETE_1TO1;
     float downmix_attenuation_db = -3.0f;
+
+    // Flexible speaker spatial distances (meters) & azimuth angles (deg) for FL, FR, C, LFE, SL, SR
+    float speaker_distances_m[6] = { 2.50f, 2.50f, 2.50f, 2.50f, 2.50f, 2.50f };
+    float speaker_angles_deg[6]  = { -45.0f, 45.0f, 0.0f, -25.0f, -135.0f, 135.0f };
+
+    // Bit-depth experiment mode (only active on non-Bit-Perfect profiles)
+    bool experiment_mode = false;
+    int experiment_bit_depth = 24;      // 1..24 bit (default 24)
+    bool experiment_dither = true;      // TPDF dither ON/OFF for quantization experiment
+};
+
+struct CustomSpeakerPreset {
+    std::string name;
+    float distances_m[6] = { 2.50f, 2.50f, 2.50f, 2.50f, 2.50f, 2.50f };
+    float angles_deg[6]  = { -45.0f, 45.0f, 0.0f, -25.0f, -135.0f, 135.0f };
+};
+
+struct CustomDspProfile {
+    std::string id;
+    std::string name;
+    bool limiter_enabled = true;
+    int lip_sync_delay_ms = 0;
+    float trims[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    bool mutes[6] = { false, false, false, false, false, false };
+    bool solos[6] = { false, false, false, false, false, false };
+    bool phase_inverts[6] = { false, false, false, false, false, false };
+    RoutingPreset routing_preset = RoutingPreset::DISCRETE_1TO1;
+    bool experiment_mode = false;
+    int experiment_bit_depth = 24;
+    bool experiment_dither = true;
 };
 
 struct AppSettings : AudioDspSettings {
-    int format_mode = 0;                // 0: Auto Windows, 1: Best, 2: Adaptive, 3: Manual
-    int lip_sync_delay_ms = 24;         // 0 to 200 ms
-    std::string active_profile = "Movie";
+    std::string active_profile = "Cinema 5.1";
+    std::string active_custom_profile_id;
+    std::vector<CustomSpeakerPreset> custom_speaker_presets;
+    std::vector<CustomDspProfile> custom_dsp_profiles;
+    std::string ui_language = "id";
 };
 
 enum class LogLevel {
@@ -114,14 +189,16 @@ enum class LogLevel {
 };
 
 struct LogEntry {
+    uint64_t seq = 0;
     std::string timestamp;
-    LogLevel level;
+    std::string full_timestamp;
+    LogLevel level = LogLevel::LOG_INFO;
     std::string subsystem;
     std::string message;
+    uint32_t repeat_count = 1;
 };
 
 struct AppState {
-    std::atomic<ConnectionState> state{ConnectionState::DISCONNECTED};
     std::atomic<bool> is_streaming{false};
 
     // Leaf mutex protecting hw_info, meters[6], and settings across Audio/USB/UI threads.
@@ -142,12 +219,19 @@ struct AppState {
     // 5.1 Acoustic Sweep test state
     std::atomic<int> sweep_active_channel{-1}; // -1 = idle, 0..5 = FL, FR, C, LFE, SL, SR
     std::atomic<bool> sweep_running{false};
-    std::atomic<int> test_signal_type{0};      // 0: Chirp Sweep, 1: Pink Noise, 2: Sine 1kHz, 3: Dual-Tone, 4: Polarity Pulse
+    std::atomic<bool> sweep_auto_loop{false};
+    std::atomic<int> test_signal_type{1};      // 0: Chirp Sweep, 1: Pink Noise, 2: Sine 1kHz, 3: Dual-Tone, 4: Polarity Pulse
     std::atomic<float> test_level_dbfs{-20.0f};
 
     // Diagnostics / Log
     mutable std::mutex log_mutex;
     std::deque<LogEntry> logs;
+    std::deque<std::string> pending_disk_lines;
+    uint64_t next_log_seq = 1;
+    std::string live_vu_serial_line;
+    uint64_t live_vu_revision = 0;
+    std::atomic<bool> record_vu_in_log{false};
+    std::atomic<bool> disk_flush_urgent{false};
     std::atomic<uint64_t> log_revision{0};
     std::atomic<uint64_t> settings_revision{1};
     std::atomic<uint64_t> devices_revision{1};
@@ -155,6 +239,11 @@ struct AppState {
     AppState();
     void AddLog(LogLevel level, const std::string& subsystem, const std::string& msg);
     void ClearLogs();
+    void UpdateLiveVuSerial(const std::string& vu_line);
+    std::string GetLiveVuSerialSnapshot(uint64_t* out_rev = nullptr) const;
+    std::vector<std::string> DrainPendingDiskLogLines();
+    bool ConsumeUrgentDiskFlush() { return disk_flush_urgent.exchange(false, std::memory_order_acq_rel); }
+    std::string FormatLogsForExport() const;
     uint64_t GetLogRevision() const { return log_revision.load(std::memory_order_acquire); }
     uint64_t GetSettingsRevision() const { return settings_revision.load(std::memory_order_acquire); }
     uint64_t GetDevicesRevision() const { return devices_revision.load(std::memory_order_acquire); }
@@ -162,7 +251,7 @@ struct AppState {
 
     // Thread-safe snapshots and updates for settings, hw_info, and meters
     AppSettings GetSettingsSnapshot() const;
-    AudioDspSettings GetAudioDspSettingsSnapshot() const;
+    AudioDspSettings GetAudioDspSettingsSnapshot(uint64_t* out_rev = nullptr) const;
     template <typename Fn>
     void UpdateSettings(Fn&& fn) {
         std::lock_guard<std::mutex> lock(state_mutex);

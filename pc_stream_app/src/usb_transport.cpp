@@ -1,6 +1,8 @@
 #include "usb_transport.h"
 #include "audio_policy_manager.h"
 #include "audio_endpoint_helper.h"
+#include "lossless_codec.h"
+#include "ht306_usb.h"
 #include <setupapi.h>
 #include <devguid.h>
 #include <initguid.h>
@@ -46,27 +48,44 @@ bool ContainsRp2350VidPid(const char* hwid_upper) {
 
 } // namespace
 
-void UsbTransport::CancelAndDrainAsyncTxLocked() {
+bool UsbTransport::CancelAndDrainAsyncTxLocked() {
     if (m_winusb_handle) {
         WinUsb_AbortPipe(m_winusb_handle, m_bulk_out_pipe);
+        WinUsb_AbortPipe(m_winusb_handle, m_bulk_in_pipe);
     }
     if (m_device_handle != INVALID_HANDLE_VALUE) {
         CancelIoEx(m_device_handle, NULL);
     }
+    bool all_drained = true;
     for (auto& slot : m_tx_slots) {
         if (slot.pending) {
-            if (slot.event) {
-                WaitForSingleObject(slot.event, 50);
+            DWORD rc = slot.event ? WaitForSingleObject(slot.event, 250) : WAIT_OBJECT_0;
+            if (rc == WAIT_OBJECT_0) {
+                slot.pending = false;
+                slot.expected_len = 0;
+            } else {
+                all_drained = false;
             }
-            slot.pending = false;
-            slot.expected_len = 0;
         }
     }
+    if (m_rx_pending) {
+        DWORD rc = m_rx_event ? WaitForSingleObject(m_rx_event, 250) : WAIT_OBJECT_0;
+        if (rc == WAIT_OBJECT_0) {
+            m_rx_pending = false;
+        } else {
+            all_drained = false;
+        }
+    }
+    m_fb_queued_blocks = 0;
+    m_fb_ring_capacity = 0;
+    m_fb_flags = 0;
+    m_fb_last_rx_ms = 0;
     m_tx_next_slot = 0;
+    return all_drained;
 }
 
 void UsbTransport::CloseWinUsbHandlesLocked() {
-    CancelAndDrainAsyncTxLocked();
+    (void)CancelAndDrainAsyncTxLocked();
     if (m_winusb_handle) {
         WinUsb_Free(m_winusb_handle);
         m_winusb_handle = NULL;
@@ -81,6 +100,7 @@ void UsbTransport::CloseWinUsbHandlesLocked() {
 UsbTransport::UsbTransport(AppState& state)
     : m_state(state) {
     m_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    m_rx_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     for (auto& slot : m_tx_slots) {
         slot.buf.reserve(4096);
         slot.event = CreateEventA(NULL, TRUE, FALSE, NULL);
@@ -95,6 +115,10 @@ UsbTransport::~UsbTransport() {
             CloseHandle(slot.event);
             slot.event = NULL;
         }
+    }
+    if (m_rx_event) {
+        CloseHandle(m_rx_event);
+        m_rx_event = NULL;
     }
     if (m_stop_event) {
         CloseHandle(m_stop_event);
@@ -129,16 +153,7 @@ bool UsbTransport::CheckHardwarePresence() {
             hw.detected = true;
             hw.vid = 0x2E8A;
             hw.pid = 0x4306;
-            if (hw.serial_number.empty()) {
-                hw.serial_number = "HT306-RP2350Z-96K";
-            }
-            if (hw.firmware_version.empty()) {
-                hw.firmware_version = "v1.3.0";
-            }
         });
-        if (m_state.state.load() == ConnectionState::DISCONNECTED) {
-            m_state.state.store(ConnectionState::READY);
-        }
     }
 
     return found;
@@ -263,7 +278,7 @@ bool UsbTransport::RebootBootsel() {
     std::lock_guard<std::recursive_mutex> lock(m_serial_mutex);
 
     // Close active serial handle first so it does not cause ERROR_SHARING_VIOLATION
-    CloseSerial();
+    CloseSerialLocked();
 
     // Always verify live RP2350 CDC COM port (never touch an arbitrary COM port like "COM4")
     std::string com;
@@ -349,7 +364,7 @@ bool UsbTransport::OpenSerialPort(const std::string& com_port) {
     if (m_serial_handle == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         if (err == ERROR_ACCESS_DENIED) {
-            m_serial_retry_after_ms = GetTickCount64() + 15000ULL;
+            m_serial_retry_after_ms.store(GetTickCount64() + 15000ULL);
             if (!m_serial_access_denied_logged) {
                 m_state.AddLog(LogLevel::LOG_WARN, "CDC", "Serial port " + com_port + " in use by another app; continuing via WinUSB");
                 m_serial_access_denied_logged = true;
@@ -357,7 +372,7 @@ bool UsbTransport::OpenSerialPort(const std::string& com_port) {
         }
         return false;
     }
-    m_serial_retry_after_ms = 0;
+    m_serial_retry_after_ms.store(0);
 
     // Configure non-blocking timeouts:
     // ReadIntervalTimeout = MAXDWORD, ReadTotalTimeoutMultiplier = 0, ReadTotalTimeoutConstant = 0
@@ -471,7 +486,7 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
     std::string lower_line = line;
     std::transform(lower_line.begin(), lower_line.end(), lower_line.begin(), SafeToLower);
 
-    // Update hardware streaming state and log real-time 4 Hz [VU 5.1] bars
+    // Update hardware streaming state and feed non-flooding live [VU 5.1] telemetry strip
     if (lower_line.find("[vu 5.1]") != std::string::npos) {
         m_state.UpdateHwInfo([](HardwareInfo& hw) {
             hw.last_heartbeat_text = "♥ 1 Hz OK (Streaming)";
@@ -479,7 +494,7 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
             hw.mux_high = true;
             hw.dsp_locked = true;
         });
-        m_state.AddLog(LogLevel::LOG_INFO, "CDC", line);
+        m_state.UpdateLiveVuSerial(line);
         return;
     }
 
@@ -499,25 +514,24 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
         bool has_uptime = false;
         uint32_t parsed_uptime = 0;
 
-        // Parse uptime if present (supports "uptime=123" and "uptime: 123")
-        size_t u_pos = lower_line.find("uptime=");
-        if (u_pos != std::string::npos) {
-            u_pos += 7;
-        } else {
-            u_pos = lower_line.find("uptime:");
-            if (u_pos != std::string::npos) {
-                u_pos += 7;
+        auto extract_uint_after = [&](const char* tag, uint32_t& out_val) -> bool {
+            size_t p = lower_line.find(tag);
+            if (p == std::string::npos) return false;
+            p += std::strlen(tag);
+            while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == '=' || line[p] == ':')) {
+                p++;
             }
-        }
+            if (p < line.size() && std::isdigit(static_cast<unsigned char>(line[p]))) {
+                out_val = static_cast<uint32_t>(std::strtoul(&line[p], nullptr, 10));
+                return true;
+            }
+            return false;
+        };
 
-        if (u_pos != std::string::npos) {
-            while (u_pos < line.size() && (line[u_pos] == ' ' || line[u_pos] == '\t')) {
-                u_pos++;
-            }
-            if (u_pos < line.size() && std::isdigit(static_cast<unsigned char>(line[u_pos]))) {
-                parsed_uptime = static_cast<uint32_t>(std::strtoul(&line[u_pos], nullptr, 10));
-                has_uptime = true;
-            }
+        has_uptime = extract_uint_after("uptime", parsed_uptime);
+        uint32_t parsed_i2s_u = 0;
+        if (extract_uint_after("u:", parsed_i2s_u) || extract_uint_after("underrun", parsed_i2s_u)) {
+            m_state.telemetry.i2s_underrun_count.store(parsed_i2s_u);
         }
 
         m_state.UpdateHwInfo([&](HardwareInfo& hw) {
@@ -558,12 +572,14 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
                                lower_line.find("reboot") != std::string::npos ||
                                lower_line.find("[stream]") != std::string::npos);
 
-    if (is_error_or_warn) {
+    if (i2s_error) {
+        m_state.AddLog(LogLevel::LOG_ERROR, "CDC", line);
+    } else if (is_error_or_warn) {
         m_state.AddLog(LogLevel::LOG_WARN, "CDC", line);
     } else if (is_mode_or_connect) {
         m_state.AddLog(LogLevel::LOG_INFO, "CDC", line);
-    } else if (!is_routine_heartbeat && !is_heartbeat_match) {
-        m_state.AddLog(LogLevel::LOG_INFO, "CDC", line);
+    } else if (!is_heartbeat_match) {
+        m_state.AddLog(LogLevel::LOG_DEBUG, "CDC", line);
     }
 }
 
@@ -575,8 +591,7 @@ bool UsbTransport::ResetTransportState(const char* heartbeat_text) {
         was_open = m_is_open.exchange(false);
         CloseWinUsbHandlesLocked();
     }
-    m_serial_retry_after_ms = 0;
-    m_state.state.store(ConnectionState::DISCONNECTED);
+    m_serial_retry_after_ms.store(0);
     m_state.telemetry.throughput_kbs.store(0.0f);
     m_state.UpdateHwInfo([heartbeat_text](HardwareInfo& hw) {
         hw.detected = false;
@@ -655,7 +670,6 @@ bool UsbTransport::Open() {
     }
 
     if (newly_opened) {
-        m_state.state.store(ConnectionState::READY);
         m_state.UpdateHwInfo([](HardwareInfo& hw) {
             hw.detected = true;
         });
@@ -687,12 +701,13 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
         std::lock_guard<std::recursive_mutex> lock(m_write_mutex);
         if (!m_winusb_handle) return false;
 
-        AsyncTxSlot& slot = m_tx_slots[m_tx_next_slot];
-        m_tx_next_slot = (m_tx_next_slot + 1u) % kAsyncTxSlots;
+        size_t cur_idx = m_tx_next_slot;
 
         auto handle_write_err = [&](DWORD err) -> bool {
             m_consecutive_write_failures++;
+            const bool drained = CancelAndDrainAsyncTxLocked();
             const bool is_fatal =
+                !drained ||
                 (err == ERROR_DEVICE_NOT_CONNECTED) ||
                 (err == ERROR_GEN_FAILURE) ||
                 (err == ERROR_INVALID_HANDLE) ||
@@ -701,7 +716,6 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
                 (err == ERROR_FILE_NOT_FOUND) ||
                 (m_consecutive_write_failures >= 5);
 
-            CancelAndDrainAsyncTxLocked();
             if (is_fatal) {
                 CloseWinUsbHandlesLocked();
                 m_is_open.store(false);
@@ -715,26 +729,30 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
             return true;
         };
 
-        if (slot.pending) {
-            DWORD wait_rc = slot.event ? WaitForSingleObject(slot.event, 150) : WAIT_FAILED;
+        if (m_tx_slots[cur_idx].pending) {
+            AsyncTxSlot& prev = m_tx_slots[cur_idx];
+            DWORD wait_rc = prev.event ? WaitForSingleObject(prev.event, 260) : WAIT_FAILED;
             if (wait_rc == WAIT_OBJECT_0) {
                 ULONG transferred = 0;
-                BOOL ov_ok = WinUsb_GetOverlappedResult(m_winusb_handle, &slot.ov, &transferred, FALSE);
+                BOOL ov_ok = WinUsb_GetOverlappedResult(m_winusb_handle, &prev.ov, &transferred, FALSE);
                 DWORD ov_err = ov_ok ? ERROR_SUCCESS : GetLastError();
-                slot.pending = false;
-                if (!ov_ok || transferred != slot.expected_len) {
+                prev.pending = false;
+                if (!ov_ok || transferred != prev.expected_len) {
                     if (!handle_write_err(ov_ok ? ERROR_WRITE_FAULT : ov_err)) {
                         goto after_lock;
                     }
+                    cur_idx = m_tx_next_slot;
                 }
             } else {
                 DWORD err = (wait_rc == WAIT_TIMEOUT) ? ERROR_SEM_TIMEOUT : GetLastError();
                 if (!handle_write_err(err)) {
                     goto after_lock;
                 }
+                cur_idx = m_tx_next_slot;
             }
         }
 
+        AsyncTxSlot& slot = m_tx_slots[cur_idx];
         slot.buf.assign(data, data + length);
         if (slot.event) {
             ResetEvent(slot.event);
@@ -754,14 +772,20 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
         );
 
         if (res) {
-            m_consecutive_write_failures = 0;
             slot.pending = false;
-            write_ok = (bytes_written == length);
+            if (bytes_written == length) {
+                m_consecutive_write_failures = 0;
+                m_tx_next_slot = (cur_idx + 1u) % kAsyncTxSlots;
+                write_ok = true;
+            } else {
+                (void)handle_write_err(ERROR_WRITE_FAULT);
+            }
         } else {
             DWORD err = GetLastError();
             if (err == ERROR_IO_PENDING) {
                 slot.pending = true;
                 m_consecutive_write_failures = 0;
+                m_tx_next_slot = (cur_idx + 1u) % kAsyncTxSlots;
                 write_ok = true;
             } else {
                 slot.pending = false;
@@ -780,6 +804,65 @@ after_lock:
     }
 
     return write_ok;
+}
+
+bool UsbTransport::PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity, uint8_t& flags, ULONGLONG& age_ms) {
+    std::lock_guard<std::recursive_mutex> lock(m_write_mutex);
+    if (!m_is_open.load() || !m_winusb_handle) {
+        return false;
+    }
+
+    auto parse_fb_bytes = [&](const uint8_t* data, DWORD len) {
+        for (DWORD off = 0; off + sizeof(HT306_FeedbackPacket_t) <= len;) {
+            HT306_FeedbackPacket_t pkt{};
+            std::memcpy(&pkt, data + off, sizeof(pkt));
+            if (pkt.magic == HT306_FEEDBACK_MAGIC &&
+                pkt.ring_capacity >= 16u &&
+                ht306_crc8_update(0x00u, data + off, sizeof(pkt) - 1u) == pkt.crc8) {
+                m_fb_queued_blocks = pkt.queued_blocks;
+                m_fb_ring_capacity = pkt.ring_capacity;
+                m_fb_flags = pkt.flags;
+                m_fb_last_rx_ms = GetTickCount64();
+                off += static_cast<DWORD>(sizeof(pkt));
+            } else {
+                off++;
+            }
+        }
+    };
+
+    if (m_rx_pending) {
+        if (m_rx_event && WaitForSingleObject(m_rx_event, 0) == WAIT_OBJECT_0) {
+            ULONG rx_bytes = 0;
+            if (WinUsb_GetOverlappedResult(m_winusb_handle, &m_rx_ov, &rx_bytes, FALSE) && rx_bytes >= sizeof(HT306_FeedbackPacket_t)) {
+                parse_fb_bytes(m_rx_buf, rx_bytes);
+            }
+            m_rx_pending = false;
+        }
+    }
+
+    if (!m_rx_pending && m_rx_event) {
+        ResetEvent(m_rx_event);
+        std::memset(&m_rx_ov, 0, sizeof(m_rx_ov));
+        m_rx_ov.hEvent = m_rx_event;
+        ULONG rx_bytes = 0;
+        if (WinUsb_ReadPipe(m_winusb_handle, m_bulk_in_pipe, m_rx_buf, sizeof(m_rx_buf), &rx_bytes, &m_rx_ov)) {
+            if (rx_bytes >= sizeof(HT306_FeedbackPacket_t)) {
+                parse_fb_bytes(m_rx_buf, rx_bytes);
+            }
+        } else if (GetLastError() == ERROR_IO_PENDING) {
+            m_rx_pending = true;
+        }
+    }
+
+    if (m_fb_last_rx_ms > 0 && m_fb_ring_capacity > 0) {
+        queued_blocks = m_fb_queued_blocks;
+        ring_capacity = m_fb_ring_capacity;
+        flags = m_fb_flags;
+        ULONGLONG now = GetTickCount64();
+        age_ms = (now >= m_fb_last_rx_ms) ? (now - m_fb_last_rx_ms) : 0;
+        return true;
+    }
+    return false;
 }
 
 void UsbTransport::StartWorker() {
@@ -836,11 +919,11 @@ void UsbTransport::WorkerLoop() {
                 m_attempted_restore_for_absent.store(false);
                 if (!was_hw_present) {
                     m_attempted_switch_for_present.store(false);
-                    m_serial_retry_after_ms = 0;
+                    m_serial_retry_after_ms.store(0);
                 }
 
                 // 1. Ensure CDC serial port is open & monitored (with cooldown if held by another app)
-                if (!IsSerialOpen() && now >= m_serial_retry_after_ms) {
+                if (!IsSerialOpen() && now >= m_serial_retry_after_ms.load()) {
                     std::string com_port;
                     if (FindComPort(com_port) && !com_port.empty()) {
                         OpenSerialPort(com_port);

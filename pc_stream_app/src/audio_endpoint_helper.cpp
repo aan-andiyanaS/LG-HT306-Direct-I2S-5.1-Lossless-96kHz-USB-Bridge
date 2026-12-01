@@ -2,13 +2,13 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
-#include <iostream>
 
 namespace ht306::audio {
 
 static std::string WideToUtf8(const std::wstring& wstr) {
     if (wstr.empty()) return {};
     int size_needed = WideCharToMultiByte(CP_UTF8, 0, wstr.data(), (int)wstr.size(), NULL, 0, NULL, NULL);
+    if (size_needed <= 0) return {};
     std::string str(size_needed, 0);
     WideCharToMultiByte(CP_UTF8, 0, wstr.data(), (int)wstr.size(), &str[0], size_needed, NULL, NULL);
     return str;

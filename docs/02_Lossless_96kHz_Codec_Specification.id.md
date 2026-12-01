@@ -14,7 +14,9 @@ Antarmuka USB bawaan pada mikrokontroler `RP2350` / `RP2040` bekerja pada standa
 * **Mode `48 kHz / 24-bit 5.1` (Mentah):** `48.000 × 6 × 3 Byte = 864 KB/detik` *(Muat di kabel USB Full-Speed)*.
 * **Mode `96 kHz / 24-bit 5.1` (Mentah):** `96.000 × 6 × 3 Byte = 1.728 KB/detik` *(Melebihi batas fisik USB Full-Speed sebesar 72%)*.
 
-Dengan algoritma **Adaptive Linear Predictor (`Order-4 / 1 / 2 / 0`) + Wasted-Bits Removal + Escaped Golomb-Rice**, aliran `1.728,0 KB/detik` dipadatkan menjadi rata-rata **`716,1 KB/detik` (`41,4%`)** dengan **kemurnian matematis 100% (`0 bit error`)** dan waktu buka kompresi `< 0,03 milidetik` di `Core 1` `RP2350-Zero`. Untuk menjaga stabilitas pada host dengan *USB 2.0 Transaction Translator* (TT), aplikasi PC juga menerapkan *Unified Safe USB 1.1 TT Bandwidth Guard* (`<= 680 KiB/s`: `<= 348 B/paket @ 96 kHz` dan `<= 696 B/paket @ 48 kHz`) melalui *dynamic right-shift* terkendali.
+Dengan algoritma **Adaptive Linear Predictor (`Order-4 / 1 / 2 / 0`) + Wasted-Bits Removal + Escaped Golomb-Rice**, aliran `1.728,0 KB/detik` dipadatkan menjadi rata-rata **`716,1 KB/detik` (`41,4%`)** dengan **kemurnian matematis 100% (`0 bit error`)** dan waktu buka kompresi `< 0,03 milidetik` di `Core 1` `RP2350-Zero`. Codec lossless yang sama digunakan baik pada **48 kHz** maupun **96 kHz** (dibedakan oleh flag rate di header).
+
+Untuk menjaga stabilitas pada host dengan *USB 2.0 Transaction Translator* (TT), aplikasi PC menerapkan *Unified Safe USB 1.1 TT Bandwidth Guard* (`<= 680 KiB/s`: `<= 348 B/paket @ 96 kHz` dan `<= 696 B/paket @ 48 kHz`): selama ukuran paket memenuhi plafon tersebut, audio terkirim **24-bit penuh (*bit-exact*)**. Jika adegan ekstrem menembus plafon, encoder otomatis menurunkan bit-depth bertahap per 2 bit (`shift_code 1..7`, misalnya ke `22-bit` atau `20-bit`) menggunakan **TPDF dither** (MSB Xorshift32) dan menahannya dengan **histeresis ~60 ms** (`120 blok @ 96 kHz` / `60 blok @ 48 kHz`) sebelum menguji naik kembali ke **24-bit penuh**.
 
 ---
 

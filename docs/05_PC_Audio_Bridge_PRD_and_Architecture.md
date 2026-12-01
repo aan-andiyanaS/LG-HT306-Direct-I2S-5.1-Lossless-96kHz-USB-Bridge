@@ -34,11 +34,11 @@ flowchart TD
     end
 
     subgraph BRIDGE["HT306 PC Audio Bridge Application (User Space)"]
-        CAP["WASAPI Real-Time Loopback Capture Client\n(Event-Driven, Buffer < 3 ms, 48k/96k 24-bit PCM)"]
-        ENC["Real-Time Adaptive Delta-Rice Encoder\n(Order 0/1/2/4 + Wasted-Bits, 48 Samples, CRC-8)"]
-        USB_TX["WinUSB Async Bulk Transmitter (4-Slot Overlapped)\n(Batch: 10 Subframes / 4096 B, EP 0x03 OUT, <= 680 KiB/s)"]
+        CAP["WASAPI Real-Time Capture Client\n(Event-Driven, 48k/96k PCM, Micro-ASRC & Lip-Sync 0..200 ms)"]
+        ENC["Real-Time Adaptive Delta-Rice Encoder\n(Order 0/1/2/4 + Wasted-Bits + TPDF Guard, 48 Samples, CRC-8)"]
+        USB_TX["WinUSB Async Bulk Transmitter (4-Slot Overlapped)\n(Batch: 10 Subframes / 4096 B, EP 0x03 OUT + EP 0x83 IN Feedback)"]
         MON["Serial Diagnostic & Heartbeat Client\n(Reads COM4 CDC ACM, Real-time Watermark & Stats)"]
-        UI["Status HUD / System Tray Interface\n(Sample Rate, Throughput, Volume, Buffer Health)"]
+        UI["WebView2 UI / System Tray + config.json\n(Sample Rate, Throughput, Volume, Delay, Buffer Health)"]
 
         VDEV -->|"Audio Stream"| CAP
         CAP -->|"Raw PCM Frames"| ENC
@@ -47,11 +47,11 @@ flowchart TD
     end
 
     subgraph RP2350["Waveshare RP2350-Zero (USB Bridge Hardware)"]
-        EP["WinUSB Bulk Endpoint 0x03 OUT + CDC ACM COM4"]
-        C0["Core 0: USB Task & 64-Byte Reassembler"]
+        EP["WinUSB Bulk EP 0x03 OUT / 0x83 IN + CDC ACM"]
+        C0["Core 0: USB Task, Feedback Queue & 64-Byte Reassembler"]
         C1["Core 1: Lossless Unpacker (< 0.03 ms in SRAM)"]
-        DMA["Chained Ring Buffer DMA Ping-Pong"]
-        PIO["PIO0 4-Lane Synchronous I2S Engine (96 kHz)"]
+        DMA["Chained Ring Buffer DMA Ping-Pong (128 Blocks)"]
+        PIO["PIO0 4-Lane Synchronous I2S Engine (48 / 96 kHz)"]
 
         USB_TX -->|"USB Cable (WinUSB)"| EP
         EP --> C0 --> C1 --> DMA --> PIO
@@ -81,11 +81,11 @@ flowchart TD
 
 ### FR-02: Device Auto-Discovery & WinUSB Bulk Transport
 * **Target Hardware ID:** `VID: 0x2E8A`, `PID: 0x4306`.
-* **Interface:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Bulk Transfer).
+* **Interface:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, batched up to 10 subframes / 4096 B) and Endpoint `0x83` IN (USB Feedback for *closed-loop Micro-ASRC* in Desktop Mode).
 * **Connection Lifecycle:**
   - Auto-detects device insertion and removal.
   - Automatically re-establishes pipe without crashing if USB cable is detached.
-  - Employs non-blocking asynchronous I/O with circular chunk buffer.
+  - Employs non-blocking asynchronous I/O with circular chunk buffer and safe async drain guards.
 
 ### FR-03: Real-Time Delta-Rice Lossless Packing
 * **Frame Size:** 48 samples per channel per sub-frame (`0.5 ms` @ 96 kHz, `1.0 ms` @ 48 kHz).
@@ -94,11 +94,12 @@ flowchart TD
   [Sync Word: 0xA55A (2B)] [Packet Len (2B)] [Seq (1B)] [Flags (1B)] [NumFrames (1B)]
   [Rice K: 6B] [Payload CRC-8: 1B] [Anchor Samples: 18B] [Bitstream Residuals: ~300-450B]
   ```
-* **Throughput Guarantee:** Stays strictly below `850 KB/s` under complex orchestral or explosive dynamics (well within USB Full-Speed `1.023 KB/s` physical ceiling).
+* **Throughput Guarantee (`<= 680 KiB/s`):** Enforces USB 1.1 TT ceiling at `<= 348 B/pkt @ 96 kHz` and `<= 696 B/pkt @ 48 kHz`. Within the ceiling, audio streams at **full 24-bit (*bit-exact*)**; during dense extreme transients exceeding the ceiling, the encoder steps down in 2-bit increments (`shift_code 1..7`, e.g., `22-bit` / `20-bit`) with **TPDF dither** and **~60 ms hysteresis**, automatically recovering to full 24-bit afterward.
 
-### FR-04: Volume & Bit-Perfect Integrity
-* **Audiophile Pass-Through:** In Bit-Perfect mode, samples are streamed without modification, allowing the onboard LG HT306 EQ and Pulsus PS9850 hardware volume to govern dynamics.
-* **OS Slider Tracking:** In desktop mode, system volume level modulates dynamic range cleanly using fixed-point pre-gain calculations.
+### FR-04: Bit-Perfect Integrity, Synchronization & Persistence
+* **Audiophile Pass-Through (Bit-Perfect Mode):** Samples bypass gain/DSP/lip-sync delay completely, while clock synchronization is driven by RP2350 hardware **Hysteretic PLL** (`48k step=2`, `96k step=1`).
+* **Desktop Mode Processing:** Supports per-channel gain, *Studio Surround Shaper*, **AV Lip-Sync Delay (`0–200 ms`, 6-ch circular buffer)**, and **Micro-ASRC** driven by EP `0x83` queue feedback.
+* **Configuration Persistence:** Application settings (mode, profile, `active_device_id`, volume, sample rate mode, limiter, `lip_sync_delay_ms`, routing preset/map, trims/mutes/solos/phase) persist automatically to `%APPDATA%\HT306Bridge\config.json` and restore on startup.
 
 ### FR-05: Real-Time Diagnostic & Serial HUD
 * Connects concurrently to CDC ACM Serial (`COM4`) to poll RP2350 real-time status:

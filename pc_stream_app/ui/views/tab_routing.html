@@ -1,322 +1,107 @@
-<div id="tab-routing" class="tab-panel hidden w-full max-w-[1100px] mx-auto">
-        <div class="relative overflow-hidden rounded-xl bg-surface-container-low p-space-lg mb-space-lg shadow-md">
-<div class="absolute -right-16 -top-16 w-80 h-80 rounded-full bg-primary-container opacity-10 blur-3xl pointer-events-none"></div>
-<div class="relative flex flex-col xl:flex-row xl:items-center justify-between gap-space-md z-10">
-<div class="flex flex-col gap-space-xs max-w-3xl">
-<div class="flex flex-wrap items-center gap-space-xs">
-<span class="font-headline-lg text-headline-lg text-text-primary tracking-tight">I2S Crosspoint Matrix &amp; Channel Mapping</span>
-<span class="px-space-xs py-0.5 rounded-full bg-surface-2 text-tertiary font-meter-num text-meter-num">RP2350 PIO I2S Bus</span>
-<span class="px-space-xs py-0.5 rounded-full bg-surface-2 text-text-secondary font-meter-num text-meter-num">6x Discrete Physical DAC Channels</span>
-</div>
-<p class="font-body-sm text-body-sm text-text-secondary">
-          Direct routing matrix between Windows WASAPI capture streams and LG HT306 physical DAC I2S lines (TAS5508 / PS9850). Correct swapped physical wiring without resoldering.
-        </p>
-</div>
-<div class="flex flex-wrap items-center gap-space-xs self-start xl:self-center">
-<button class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 hover:bg-surface-variant text-text-primary font-body-sm text-body-sm transition-all shadow-sm active:scale-95" id="btn-quick-swap">
-<span class="material-symbols-outlined text-[16px] text-primary">swap_horiz</span>
-<span>Quick Swap SL ↔ SR</span>
-</button>
-<button class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 hover:bg-surface-variant text-text-primary font-body-sm text-body-sm transition-all shadow-sm active:scale-95" id="btn-reset-straight">
-<span class="material-symbols-outlined text-[16px] text-tertiary">alt_route</span>
-<span>1:1 Straight Passthrough</span>
-</button>
-<button class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary font-body-sm text-body-sm transition-all shadow-sm active:scale-95" id="btn-factory-reset">
-<span class="material-symbols-outlined text-[16px]">restart_alt</span>
-<span>Reset to Factory Map</span>
-</button>
-</div>
-</div>
-</div>
-<div class="grid grid-cols-1 lg:grid-cols-12 gap-space-lg mb-space-lg">
-<div class="lg:col-span-6 flex flex-col rounded-xl bg-surface p-space-lg shadow-sm">
-<div class="flex items-center justify-between pb-space-sm mb-space-md border-b-0">
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-primary-container text-[18px]">tune</span>
-<span class="font-headline-md text-headline-md text-text-primary">Mode &amp; Synthesizer Engine</span>
-</div>
-<span class="font-caption text-caption text-text-secondary uppercase tracking-widest font-semibold">§5.2 Upmix/Downmix</span>
-</div>
-<div class="flex items-center justify-between px-space-md py-space-xs rounded-lg bg-surface-2 mb-space-md">
-<div class="flex items-center gap-space-xs">
-<span class="w-2 h-2 rounded-full bg-status-ok"></span>
-<span class="font-caption text-caption text-text-secondary">Detected Windows Stream:</span>
-<span class="font-code-sm text-code-sm text-text-primary font-medium">Windows 5.1 Surround (WASAPI Loopback)</span>
-</div>
-<span class="font-meter-num text-meter-num text-tertiary">32-bit Float / 96 kHz</span>
-</div>
-<div class="grid grid-cols-1 sm:grid-cols-2 gap-space-xs mb-space-md" id="upmix-selector-group">
-<button class="upmix-pill flex flex-col items-start p-space-sm rounded-lg bg-primary-container/20 text-text-primary transition-all shadow-sm" data-mode="discrete">
-<div class="flex items-center justify-between w-full">
-<span class="font-code-lg text-code-lg font-medium">Direct 1:1 Discrete</span>
-<span class="w-2 h-2 rounded-full bg-primary-container"></span>
-</div>
-<span class="font-caption text-caption text-text-secondary mt-1">Bit-Perfect Passthrough. Untouched multichannel buffers.</span>
-</button>
-<button class="upmix-pill flex flex-col items-start p-space-sm rounded-lg bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary transition-all" data-mode="stereo-upmix">
-<div class="flex items-center justify-between w-full">
-<span class="font-code-lg text-code-lg font-medium">Stereo 2.0 → 5.1 Upmix</span>
-<span class="w-2 h-2 rounded-full bg-icon-gray"></span>
-</div>
-<span class="font-caption text-caption text-text-secondary mt-1">Matrix surround synthesizer for 2-channel legacy tracks.</span>
-</button>
-<button class="upmix-pill flex flex-col items-start p-space-sm rounded-lg bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary transition-all" data-mode="downmix">
-<div class="flex items-center justify-between w-full">
-<span class="font-code-lg text-code-lg font-medium">7.1 → 5.1 Downmix</span>
-<span class="w-2 h-2 rounded-full bg-icon-gray"></span>
-</div>
-<span class="font-caption text-caption text-text-secondary mt-1">Foldback surrounds into side channels via ITU-R profile.</span>
-</button>
-<button class="upmix-pill flex flex-col items-start p-space-sm rounded-lg bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary transition-all" data-mode="dual-mono">
-<div class="flex items-center justify-between w-full">
-<span class="font-code-lg text-code-lg font-medium">Dual-Mono Front Pair</span>
-<span class="w-2 h-2 rounded-full bg-icon-gray"></span>
-</div>
-<span class="font-caption text-caption text-text-secondary mt-1">Summed L+R centered phase alignment for voice checks.</span>
-</button>
-</div>
-<div class="mt-auto flex items-center justify-between p-space-sm rounded-lg bg-surface-container-high">
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-[16px] text-status-warn">straighten</span>
-<span class="font-caption text-caption text-text-secondary">Downmix Attenuation:</span>
-<span class="font-code-sm text-code-sm text-text-primary font-semibold">-3.0 dB ITU-R</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Center &amp; Surrounds scaled to prevent DAC ceiling clipping</span>
-</div>
-</div>
-<div class="lg:col-span-6 flex flex-col rounded-xl bg-surface p-space-lg shadow-sm">
-<div class="flex items-center justify-between pb-space-sm mb-space-md">
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-secondary text-[18px]">memory</span>
-<span class="font-headline-md text-headline-md text-text-primary">Physical I2S Line Status &amp; Pinout</span>
-</div>
-<span class="font-meter-num text-meter-num text-tertiary bg-surface-2 px-space-xs py-0.5 rounded-full">PIO SM0-2 MUX OK</span>
-</div>
-<div class="grid grid-cols-1 sm:grid-cols-2 gap-space-xs mb-space-sm">
-<div class="p-space-sm rounded-lg bg-surface-2 flex flex-col justify-between">
-<div class="flex items-center justify-between mb-1">
-<span class="font-caption text-caption text-icon-gray uppercase">Data Bus 0 (GP4)</span>
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-</div>
-<div class="font-code-lg text-code-lg text-text-primary font-semibold">ADATA0: FL + FR</div>
-<span class="font-caption text-caption text-text-secondary mt-1">TAS5508 Pins 22 / 23 (Left/Right Front)</span>
-</div>
-<div class="p-space-sm rounded-lg bg-surface-2 flex flex-col justify-between">
-<div class="flex items-center justify-between mb-1">
-<span class="font-caption text-caption text-icon-gray uppercase">Data Bus 1 (GP5)</span>
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-</div>
-<div class="font-code-lg text-code-lg text-text-primary font-semibold">ADATA1: C + LFE</div>
-<span class="font-caption text-caption text-text-secondary mt-1">TAS5508 Pins 24 / 25 (Center / Low-Freq Sub)</span>
-</div>
-<div class="p-space-sm rounded-lg bg-surface-2 flex flex-col justify-between">
-<div class="flex items-center justify-between mb-1">
-<span class="font-caption text-caption text-icon-gray uppercase">Data Bus 2 (GP6)</span>
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-</div>
-<div class="font-code-lg text-code-lg text-text-primary font-semibold">ADATA2: SL + SR</div>
-<span class="font-caption text-caption text-text-secondary mt-1">TAS5508 Pins 26 / 27 (Surround Rear Left/Right)</span>
-</div>
-<div class="p-space-sm rounded-lg bg-surface-2 flex flex-col justify-between">
-<div class="flex items-center justify-between mb-1">
-<span class="font-caption text-caption text-icon-gray uppercase">Clock Gen (GP2 / GP3)</span>
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-</div>
-<div class="font-code-lg text-code-lg text-text-primary font-semibold">6.144 MHz / 96k LRCK</div>
-<span class="font-caption text-caption text-text-secondary mt-1">64fs Frame Sync Lock (RP2350 PIO State)</span>
-</div>
-</div>
-<div class="mt-auto flex items-center justify-between p-space-sm rounded-lg bg-surface-container-high">
-<div class="flex items-center gap-space-xs">
-<div class="relative flex items-center justify-center w-3 h-3">
-<span class="w-3 h-3 rounded-full bg-tertiary-fixed opacity-30 absolute"></span>
-<span class="w-2 h-2 rounded-full bg-status-ok relative"></span>
-</div>
-<span class="font-code-sm text-code-sm text-text-primary font-medium">All 3x I2S Data Lines MUXed to High &amp; Locked</span>
-</div>
-<span class="font-meter-num text-meter-num text-text-secondary">0 JITTER DROPS</span>
-</div>
-</div>
-</div>
-<div class="flex flex-col rounded-xl bg-surface p-space-lg shadow-md mb-space-lg">
-<div class="flex flex-col md:flex-row md:items-center justify-between gap-space-sm pb-space-md">
-<div>
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-primary-container text-[20px]">grid_4x4</span>
-<h2 class="font-headline-md text-headline-md text-text-primary">6x6 Physical Crosspoint Matrix</h2>
-</div>
-<p class="font-body-sm text-body-sm text-text-secondary mt-0.5">Click any intersection to toggle routing path from host audio device directly into hardware DAC registers.</p>
-</div>
-<div class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 self-start md:self-auto transition-colors" id="routing-badge">
-<span class="w-2 h-2 rounded-full bg-status-ok" id="routing-dot"></span>
-<span class="font-code-sm text-code-sm text-text-primary font-medium" id="routing-label">Normal 1:1 Routing Active</span>
-</div>
-</div>
-<div class="overflow-x-auto pb-space-sm">
-<table class="w-full border-collapse select-none min-w-[720px]">
-<thead>
-<tr>
-<th class="p-space-sm text-left align-bottom pb-space-md">
-<div class="flex flex-col">
-<span class="font-caption text-caption text-icon-gray uppercase">Inputs: Windows WASAPI</span>
-<span class="font-caption text-caption text-primary">Outputs: LG HT306 DAC ↴</span>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">FL</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Front Left</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="FL">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="FL" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">FR</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Front Right</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="FR">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="FR" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">C</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Center</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="C">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="C" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">LFE</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Subwoofer</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="LFE">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="LFE" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">SL</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Surround L</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="SL">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="SL" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-<th class="p-space-sm text-center align-bottom pb-space-md">
-<div class="flex flex-col items-center gap-1">
-<div class="flex items-center gap-1">
-<span class="w-1.5 h-1.5 rounded-full bg-status-ok"></span>
-<span class="font-code-lg text-code-lg text-text-primary font-bold">SR</span>
-</div>
-<span class="font-caption text-caption text-icon-gray">Surround R</span>
-<div class="flex items-center gap-1 mt-1">
-<button class="btn-phase px-1.5 py-0.5 rounded text-[10px] font-code-sm bg-surface-2 text-text-secondary hover:text-text-primary" data-phase-in="SR">0°</button>
-<button class="btn-test-tone p-1 rounded bg-surface-2 text-icon-gray hover:text-text-primary" data-test="SR" title="Test Tone">
-<span class="material-symbols-outlined text-[13px]">volume_up</span>
-</button>
-</div>
-</div>
-</th>
-</tr>
-</thead>
-<tbody id="matrix-tbody">
-<!-- Populated by JS for reactivity -->
-</tbody>
-</table>
-</div>
-<div class="flex flex-wrap items-center justify-between gap-space-sm pt-space-md text-text-secondary font-caption text-caption">
-<div class="flex items-center gap-space-md">
-<span class="flex items-center gap-1">
-<span class="w-3 h-3 rounded-full bg-primary-container inline-block"></span>
-<span>Active Crosspoint</span>
-</span>
-<span class="flex items-center gap-1">
-<span class="w-3 h-3 rounded-full bg-surface-2 inline-block"></span>
-<span>Disconnected</span>
-</span>
-<span class="flex items-center gap-1">
-<span class="w-2 h-2 rounded-full bg-status-ok inline-block"></span>
-<span>WASAPI Activity</span>
-</span>
-</div>
-<div class="font-code-sm text-code-sm text-icon-gray">
-        Hardware Registers: <span class="text-tertiary">TAS5508 0x03 - 0x08</span>
-</div>
-</div>
-</div>
-<div class="flex flex-col gap-space-md rounded-xl bg-surface p-space-lg shadow-sm">
-<div class="flex flex-wrap items-center justify-between gap-space-md">
-<div class="flex flex-wrap items-center gap-space-xs">
-<span class="font-caption text-caption text-icon-gray uppercase font-semibold mr-1">Matrix Presets:</span>
-<button class="btn-preset px-space-md py-1 rounded-full bg-surface-container-high hover:bg-surface-variant text-text-primary font-body-sm text-body-sm transition-all shadow-sm" data-preset="standard">
-          Standard 5.1 Cinema
-        </button>
-<button class="btn-preset px-space-md py-1 rounded-full bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary font-body-sm text-body-sm transition-all" data-preset="swapped">
-          Swapped Rear Cables (SL ↔ SR)
-        </button>
-<button class="btn-preset px-space-md py-1 rounded-full bg-surface-2 hover:bg-surface-variant text-text-secondary hover:text-text-primary font-body-sm text-body-sm transition-all" data-preset="all-stereo">
-          Stereo Upmix All-Ch Stereo
-        </button>
-</div>
-<div class="flex items-center gap-space-xs">
-<button class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 hover:bg-surface-variant text-text-primary font-body-sm text-body-sm transition-all shadow-sm active:scale-95" id="btn-save-custom">
-<span class="material-symbols-outlined text-[16px]">save</span>
-<span>Save Custom Route</span>
-</button>
-<button class="flex items-center gap-space-xs px-space-md py-1.5 rounded-full bg-surface-2 hover:bg-surface-variant text-text-primary font-body-sm text-body-sm transition-all shadow-sm active:scale-95" id="btn-export-json">
-<span class="material-symbols-outlined text-[16px]">code</span>
-<span>Export JSON</span>
-</button>
-<button class="flex items-center gap-space-xs px-space-lg py-1.5 rounded-full bg-primary-container hover:bg-lg-red-hover active:bg-lg-red-pressed text-text-primary font-body-sm text-body-sm font-semibold transition-all shadow-sm active:scale-95" id="btn-audio-sweep">
-<span class="material-symbols-outlined text-[18px]">play_circle</span>
-<span>Verify with 5.1 Audio Sweep</span>
-</button>
-</div>
-</div>
-<div class="flex flex-wrap items-center justify-between gap-space-xs pt-space-xs border-t-0 font-code-sm text-code-sm text-text-secondary">
-<div class="flex items-center gap-space-xs">
-<span class="material-symbols-outlined text-status-ok text-[16px]">check_circle</span>
-<span>Hardware Map Synced: Firmware EEPROM Updated</span>
-</div>
-<div class="flex items-center gap-space-xs">
-<span class="text-icon-gray">Buffer Invalidation:</span>
-<span class="font-meter-num text-meter-num text-tertiary">0 ms glitchless transition</span>
-</div>
-</div>
-</div>
+<section id="tab-routing" class="tab-panel">
+  <div class="masthead">
+    <div>
+      <h1 class="hero-title" data-i18n="rt_h1">Matriks Routing I2S &amp; Tata Letak Speaker</h1>
+      <p class="hero-sub" data-i18n="rt_sub">Seret unit speaker di panggung 3D tampak atas (HUD Point-Cloud) untuk menyetel jarak 0.50 s.d. 8.00 m dan delay otomatis (343 m/s).</p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn-swiss is-primary" id="rt-direct-btn" data-i18n="rt_direct">Reset Direct Studio</button>
+    </div>
+  </div>
+
+  <div class="rule-grid topo-grid" id="rt-topo-bar">
+    <div class="rule-cell">
+      <span style="font-size:12px; color:var(--color-text-secondary); white-space:nowrap;" data-i18n="rt_topo_lbl">Topologi Output</span>
+    </div>
+    <div class="rule-cell" style="justify-content:flex-start; flex-wrap:wrap;">
+      <div class="seg-group" id="rt-layout-group" role="group" aria-label="Channel output mode">
+        <button type="button" class="seg-btn" data-layout="2.0">2.0</button>
+        <button type="button" class="seg-btn" data-layout="2.1">2.1</button>
+        <button type="button" class="seg-btn" data-layout="3.1">3.1</button>
+        <button type="button" class="seg-btn" data-layout="4.0">4.0</button>
+        <button type="button" class="seg-btn" data-layout="4.1">4.1</button>
+        <button type="button" class="seg-btn is-active" data-layout="5.1">5.1</button>
       </div>
+    </div>
+    <div class="rule-cell">
+      <span id="rt-topo-stat" class="swiss-meta" style="color:var(--color-status-ok); white-space:nowrap;">6 Speaker Aktif (5.1)</span>
+    </div>
+  </div>
+
+  <div class="rule-grid topo-grid" id="rt-ctrl-bar">
+    <div class="rule-cell">
+      <label class="swiss-toggle" for="rt-align-toggle">
+        <input id="rt-align-toggle" type="checkbox" class="sr-only" style="position:absolute; opacity:0; width:0; height:0;"/>
+        <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        <span data-i18n="rt_align_lbl">Time-Alignment (343 m/s)</span>
+      </label>
+    </div>
+    <div class="rule-cell">
+      <span style="font-size:11px; color:var(--color-text-muted);" data-i18n="tst_stat_pre">Status:</span>
+      <span id="rt-align-stat" class="swiss-meta" style="color:var(--color-text-muted); white-space:nowrap;">Nonaktif (0.0 ms)</span>
+    </div>
+    <div class="rule-cell" style="gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn-swiss" id="rt-swap-btn" data-i18n="rt_swap">Tukar SL ↔ SR</button>
+      <button type="button" class="btn-swiss" id="rt-reset-btn" data-i18n="rt_reset">Reset Posisi Awal</button>
+    </div>
+  </div>
+
+  <div class="swiss-box">
+    <div class="swiss-head">
+      <span class="swiss-head-title" data-i18n="rt_stage_hdr">Panggung Point-Cloud 3D Tampak Atas (HUD / Spatial Drag)</span>
+      <div class="seg-group" id="rt-preset-group">
+        <button type="button" class="seg-btn is-active-alt" data-room-preset="ht306" data-i18n="rt_pre_ht306">Standar HT306 (45°/135°)</button>
+        <button type="button" class="seg-btn" data-room-preset="opposite" data-i18n="rt_pre_opp">Berhadapan (30°/150°)</button>
+        <button type="button" class="seg-btn" data-room-preset="nearfield" data-i18n="rt_pre_near">Nearfield Meja</button>
+        <button type="button" class="seg-btn" data-room-preset="living" data-i18n="rt_pre_living">Ruang Keluarga</button>
+      </div>
+    </div>
+
+    <div id="rt-spatial-body">
+      <div class="hud-stage hud-ticks" style="height:410px;">
+        <canvas id="rt-canvas" tabindex="0" aria-label="Interactive routing 3D stage" style="width:100%; height:100%; display:block; cursor:default;"></canvas>
+        <div class="hud-overlay-pill" data-i18n="rt_hint" style="position:absolute; top:14px; left:14px; pointer-events:none; z-index:6;">
+          Seret speaker untuk geser jarak &amp; sudut &middot; Scroll zoom
+        </div>
+        <div class="seg-group" style="position:absolute; top:14px; right:14px; z-index:6;">
+          <button type="button" class="seg-btn" id="rt-z-out">-</button>
+          <button type="button" class="seg-btn" id="rt-z-rst">1.0x</button>
+          <button type="button" class="seg-btn" id="rt-z-in">+</button>
+        </div>
+        <div class="hud-overlay-pill" id="rt-maxdist-readout" style="position:absolute; bottom:14px; right:14px; pointer-events:none; z-index:6;">
+          Acuan terjauh: 2.50 m (0.0 ms)
+        </div>
+      </div>
+
+      <div class="dist-grid-6" id="rt-dist-rows"></div>
+
+      <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-top:1px solid var(--color-border-subtle); background:var(--color-bg-sidebar);">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;" id="rt-custom-presets">
+          <span class="swiss-meta" data-i18n="rt_saved_lbl">Preset tersimpan:</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <input id="rt-preset-name" type="text" maxlength="24" data-i18n-ph="rt_pre_ph" placeholder="Nama preset (mis. Sofa)…" class="swiss-input" style="width:190px;" aria-label="Room preset name"/>
+          <button type="button" class="btn-swiss is-primary" id="rt-save-preset" data-i18n="rt_save_btn">Simpan Preset</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="swiss-box" id="rt-matrix-box">
+    <div class="swiss-head">
+      <span class="swiss-head-title" data-i18n="rt_mx_hdr">Matriks Routing Kanal 6×6 (WASAPI Input ke Output PS9850)</span>
+      <span id="rt-matrix-status" class="swiss-meta" style="color:var(--color-status-ok);">Mapping 1:1 Normal Aktif</span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table class="swiss-matrix">
+        <thead>
+          <tr>
+            <th data-i18n="rt_mx_col_out">Output I2S Fisik</th>
+            <th>In FL</th><th>In FR</th><th>In C</th><th>In LFE</th><th>In SL</th><th>In SR</th>
+          </tr>
+        </thead>
+        <tbody id="rt-matrix-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>

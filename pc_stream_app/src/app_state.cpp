@@ -6,6 +6,29 @@
 
 namespace ht306 {
 
+namespace {
+const char* LogLevelTag(LogLevel lvl) {
+    switch (lvl) {
+        case LogLevel::LOG_DEBUG: return "DEBUG";
+        case LogLevel::LOG_WARN:  return "WARN";
+        case LogLevel::LOG_ERROR: return "ERROR";
+        case LogLevel::LOG_INFO:
+        default:                  return "INFO";
+    }
+}
+
+std::string FormatDiskLine(const LogEntry& e) {
+    char tag_buf[8];
+    std::snprintf(tag_buf, sizeof(tag_buf), "%-5s", LogLevelTag(e.level));
+    std::string line = e.full_timestamp + " | " + tag_buf + " | " +
+                       (e.subsystem.empty() ? std::string("SYS") : e.subsystem) + " | " + e.message;
+    if (e.repeat_count > 1) {
+        line += " (x" + std::to_string(e.repeat_count) + ")";
+    }
+    return line;
+}
+} // namespace
+
 AppState::AppState() {
     AddLog(LogLevel::LOG_INFO, "SYS_CORE", "HT306 Audio Bridge Engine initialized (24-bit Lossless Direct-I2S).");
 }
@@ -14,19 +37,52 @@ void AppState::AddLog(LogLevel level, const std::string& subsystem, const std::s
     auto now = std::chrono::system_clock::now();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
     std::time_t t = std::chrono::system_clock::to_time_t(now);
-    std::tm tm;
+    std::tm tm{};
 #if defined(_WIN32)
     localtime_s(&tm, &t);
 #else
     localtime_r(&t, &tm);
 #endif
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, (int)ms.count());
+    char short_buf[24];
+    char full_buf[40];
+    std::snprintf(short_buf, sizeof(short_buf), "%02d:%02d:%02d.%03d",
+                  tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms.count()));
+    std::snprintf(full_buf, sizeof(full_buf), "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                  tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms.count()));
 
     std::lock_guard<std::mutex> lock(log_mutex);
-    logs.push_back({ buf, level, subsystem, msg });
-    if (logs.size() > 500) {
+    if (!logs.empty()) {
+        LogEntry& last = logs.back();
+        if (last.level == level && last.subsystem == subsystem && last.message == msg) {
+            last.timestamp = short_buf;
+            last.full_timestamp = full_buf;
+            if (last.repeat_count < 999999u) {
+                last.repeat_count++;
+            }
+            if (last.repeat_count <= 3 || (last.repeat_count % 25u) == 0u) {
+                if (pending_disk_lines.size() >= 2000u) pending_disk_lines.pop_front();
+                pending_disk_lines.push_back(FormatDiskLine(last));
+            }
+            if (level == LogLevel::LOG_ERROR) {
+                disk_flush_urgent.store(true, std::memory_order_release);
+            }
+            log_revision.fetch_add(1, std::memory_order_release);
+            return;
+        }
+    }
+
+    LogEntry entry{ next_log_seq++, short_buf, full_buf, level, subsystem, msg, 1u };
+    logs.push_back(entry);
+    if (logs.size() > 500u) {
         logs.pop_front();
+    }
+    if (pending_disk_lines.size() >= 2000u) {
+        pending_disk_lines.pop_front();
+    }
+    pending_disk_lines.push_back(FormatDiskLine(entry));
+    if (level == LogLevel::LOG_ERROR) {
+        disk_flush_urgent.store(true, std::memory_order_release);
     }
     log_revision.fetch_add(1, std::memory_order_release);
 }
@@ -35,6 +91,48 @@ void AppState::ClearLogs() {
     std::lock_guard<std::mutex> lock(log_mutex);
     logs.clear();
     log_revision.fetch_add(1, std::memory_order_release);
+}
+
+void AppState::UpdateLiveVuSerial(const std::string& vu_line) {
+    bool rec = record_vu_in_log.load(std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(log_mutex);
+        if (live_vu_serial_line != vu_line) {
+            live_vu_serial_line = vu_line;
+            live_vu_revision++;
+        }
+    }
+    if (rec) {
+        AddLog(LogLevel::LOG_DEBUG, "CDC_VU", vu_line);
+    }
+}
+
+std::string AppState::GetLiveVuSerialSnapshot(uint64_t* out_rev) const {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    if (out_rev) *out_rev = live_vu_revision;
+    return live_vu_serial_line;
+}
+
+std::vector<std::string> AppState::DrainPendingDiskLogLines() {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    std::vector<std::string> out;
+    out.reserve(pending_disk_lines.size());
+    while (!pending_disk_lines.empty()) {
+        out.push_back(std::move(pending_disk_lines.front()));
+        pending_disk_lines.pop_front();
+    }
+    return out;
+}
+
+std::string AppState::FormatLogsForExport() const {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    std::string out;
+    out.reserve(logs.size() * 96u + 128u);
+    for (const auto& entry : logs) {
+        out += FormatDiskLine(entry);
+        out.push_back('\n');
+    }
+    return out;
 }
 
 std::vector<LogEntry> AppState::GetRecentLogsSnapshot(size_t max_count) const {
@@ -54,8 +152,11 @@ AppSettings AppState::GetSettingsSnapshot() const {
     return settings;
 }
 
-AudioDspSettings AppState::GetAudioDspSettingsSnapshot() const {
+AudioDspSettings AppState::GetAudioDspSettingsSnapshot(uint64_t* out_rev) const {
     std::lock_guard<std::mutex> lock(state_mutex);
+    if (out_rev) {
+        *out_rev = settings_revision.load(std::memory_order_relaxed);
+    }
     return static_cast<const AudioDspSettings&>(settings);
 }
 
@@ -199,12 +300,15 @@ bool AppState::SelectDeviceByIndex(int idx, std::string* out_name) {
         if (idx == 0 && available_devices.empty()) {
             active_device_index.store(0);
             active_device_id.clear();
+            found = true;
         }
         if (out_name) {
             out_name->clear();
         }
     }
-    devices_revision.fetch_add(1, std::memory_order_release);
+    if (found) {
+        devices_revision.fetch_add(1, std::memory_order_release);
+    }
     return found;
 }
 

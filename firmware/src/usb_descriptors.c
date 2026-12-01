@@ -1,5 +1,6 @@
 #include "ht306_usb.h"
 #include "lossless_codec.h"
+#include "i2s_engine.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -261,14 +262,20 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 
 static uint32_t g_rx_last_byte_us = 0U;
 static volatile bool g_bootsel_requested = false;
+static uint32_t g_last_fb_tx_ms = 0U;
+static bool g_fb_has_sent = false;
 
 void tud_umount_cb(void) {
     ht306_usb_reset_reassembler();
+    ht306_i2s_set_host_asrc_active(false);
+    g_fb_has_sent = false;
 }
 
 void tud_suspend_cb(bool remote_wakeup_en) {
     (void)remote_wakeup_en;
     ht306_usb_reset_reassembler();
+    ht306_i2s_set_host_asrc_active(false);
+    g_fb_has_sent = false;
 }
 
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding) {
@@ -341,11 +348,41 @@ void ht306_usb_log_printf(const char *fmt, ...) {
     }
 }
 
+void HT306_USB_RAM_FUNC(ht306_usb_send_feedback)(
+    uint16_t queued_blocks,
+    uint16_t ring_capacity,
+    uint8_t flags,
+    uint32_t now_ms)
+{
+    if (tud_vendor_mounted() && tud_vendor_write_available() >= sizeof(HT306_FeedbackPacket_t)) {
+        HT306_FeedbackPacket_t pkt;
+        pkt.magic         = HT306_FEEDBACK_MAGIC;
+        pkt.queued_blocks = queued_blocks;
+        pkt.ring_capacity = ring_capacity;
+        pkt.flags         = flags;
+        pkt.crc8          = ht306_crc8_update(0x00U, (const uint8_t *)&pkt, sizeof(pkt) - 1U);
+
+        (void)tud_vendor_write(&pkt, sizeof(pkt));
+        tud_vendor_write_flush();
+        g_last_fb_tx_ms = now_ms;
+        g_fb_has_sent = true;
+        ht306_i2s_set_host_asrc_active(true);
+    } else if (!g_fb_has_sent || (uint32_t)(now_ms - g_last_fb_tx_ms) >= 500U) {
+        ht306_i2s_set_host_asrc_active(false);
+    }
+}
+
 #else
 
 void ht306_usb_task(void) {}
 bool ht306_usb_bootsel_requested(void) { return false; }
 void ht306_usb_log(const char *msg) { (void)msg; }
 void ht306_usb_log_printf(const char *fmt, ...) { (void)fmt; }
+void ht306_usb_send_feedback(uint16_t queued_blocks, uint16_t ring_capacity, uint8_t flags, uint32_t now_ms) {
+    (void)queued_blocks;
+    (void)ring_capacity;
+    (void)flags;
+    (void)now_ms;
+}
 
 #endif

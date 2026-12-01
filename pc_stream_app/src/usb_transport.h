@@ -19,13 +19,11 @@ public:
     void Close();
     bool IsOpen() const;
 
-    // COM Port auto-discovery for RP2350-Zero CDC ACM
-    bool FindComPort(std::string& out_com);
-
     // Trigger 1200-baud reset into RP2350 USB BOOTSEL mode
     bool RebootBootsel();
 
     bool WritePacket(const uint8_t* data, size_t length);
+    bool PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity, uint8_t& flags, ULONGLONG& age_ms);
 
     // Background monitoring thread (heartbeat / connection watchdog)
     void StartWorker();
@@ -49,10 +47,11 @@ private:
         size_t expected_len = 0;
     };
 
-    void CancelAndDrainAsyncTxLocked();
+    bool CancelAndDrainAsyncTxLocked();
     void CloseWinUsbHandlesLocked();
     void CloseSerialLocked();
     bool ResetTransportState(const char* heartbeat_text);
+    bool FindComPort(std::string& out_com);
     bool FindDevicePath(std::string& out_path);
     bool OpenSerialPort(const std::string& com_port);
     bool IsSerialOpen();
@@ -65,6 +64,15 @@ private:
     HANDLE m_device_handle = INVALID_HANDLE_VALUE;
     WINUSB_INTERFACE_HANDLE m_winusb_handle = NULL;
     UCHAR m_bulk_out_pipe = 0x03;
+    UCHAR m_bulk_in_pipe = 0x83;
+    uint8_t m_rx_buf[64]{};
+    OVERLAPPED m_rx_ov{};
+    HANDLE m_rx_event = NULL;
+    bool m_rx_pending = false;
+    uint16_t m_fb_queued_blocks = 0;
+    uint16_t m_fb_ring_capacity = 0;
+    uint8_t m_fb_flags = 0;
+    ULONGLONG m_fb_last_rx_ms = 0;
 
     // CDC ACM Serial telemetry handle and buffers
     HANDLE m_serial_handle = INVALID_HANDLE_VALUE;
@@ -72,7 +80,7 @@ private:
     std::string m_serial_line_buf;
     bool m_serial_connected_logged = false;
     bool m_serial_access_denied_logged = false;
-    ULONGLONG m_serial_retry_after_ms = 0;
+    std::atomic<ULONGLONG> m_serial_retry_after_ms{0};
 
     // Concurrency and thread management
     std::recursive_mutex m_write_mutex;

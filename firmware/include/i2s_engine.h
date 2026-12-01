@@ -14,8 +14,8 @@ extern "C" {
  */
 #define HT306_PIN_I2S_LRCK        2U   /* GP2: Side-set bit 0 */
 #define HT306_PIN_I2S_BCK         3U   /* GP3: Side-set bit 1 */
-#define HT306_PIN_I2S_ADATA0      4U   /* GP4: Front Left & Front Right */
-#define HT306_PIN_I2S_ADATA1      5U   /* GP5: Surround Left & Surround Right */
+#define HT306_PIN_I2S_ADATA0      4U   /* GP4: Surround Left (L) & Front Right (R) */
+#define HT306_PIN_I2S_ADATA1      5U   /* GP5: Front Left (L) & Surround Right (R) */
 #define HT306_PIN_I2S_ADATA2      6U   /* GP6: Center & Subwoofer (LFE) */
 #define HT306_PIN_I2S_ADATA3      7U   /* GP7: Extra 7.1 / Height Left & Right */
 
@@ -28,15 +28,14 @@ extern "C" {
  */
 #define HT306_I2S_WORDS_PER_FRAME      8U
 #define HT306_DMA_BLOCK_FRAMES         48U   /* 0.5 ms pada 96 kHz, 1.0 ms pada 48 kHz */
-#define HT306_RING_BUFFER_BLOCKS       64U   /* Power-of-2: 64 blok (32 ms @ 96 kHz / 64 ms @ 48 kHz) */
+#define HT306_RING_BUFFER_BLOCKS       128U  /* Power-of-2: 128 blok (64 ms @ 96 kHz / 128 ms @ 48 kHz) */
 #define HT306_RING_BUFFER_MASK         (HT306_RING_BUFFER_BLOCKS - 1U)
-#define HT306_PREFILL_WATERMARK_BLOCKS 32U   /* Pre-fill 32 blok (tengah ring 64: 16 ms @ 96 kHz / 32 ms @ 48 kHz) */
+#define HT306_PREFILL_WATERMARK_BLOCKS 64U   /* Pre-fill 64 blok (tengah ring 128: 32 ms @ 96 kHz / 64 ms @ 48 kHz) */
 
 /**
  * Mode Frekuensi Sampling I2S
  */
 typedef enum {
-    HT306_SAMPLE_RATE_44100 = 44100U,
     HT306_SAMPLE_RATE_48000 = 48000U,
     HT306_SAMPLE_RATE_96000 = 96000U
 } HT306_SampleRate_t;
@@ -49,8 +48,6 @@ typedef struct {
     uint32_t buffered_frames;
     uint32_t underrun_count;
     uint32_t overrun_count;
-    uint32_t blocks_transmitted;
-    uint32_t total_written_frames;
 } HT306_I2SStats_t;
 
 /**
@@ -63,6 +60,17 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate);
  * Perubahan clock fisik dilakukan eksklusif oleh DMA_IRQ_0 setelah fade-out + silence.
  */
 void ht306_i2s_request_sample_rate(HT306_SampleRate_t new_rate);
+
+/**
+ * Menandai apakah PC host ASRC aktif mengonsumsi feedback USB EP 0x83.
+ * Saat aktif & integer divider terkunci, clock I2S hardware tidak melakukan lompatan PLL.
+ */
+void ht306_i2s_set_host_asrc_active(bool active);
+
+/**
+ * Mengembalikan true jika divider PIO I2S terkunci di integer murni (div_frac8 == 0, pll_trim == 0).
+ */
+bool ht306_i2s_is_integer_clock_locked(void);
 
 /**
  * Memeriksa apakah Ring Buffer I2S masih memiliki minimal 1 blok kosong (untuk backpressure Core 1).
@@ -78,8 +86,8 @@ void ht306_i2s_mute_and_stop(void);
  * Mengonversi 4 sampel 32-bit MSB-aligned (masing-masing untuk ADATA0, ADATA1, ADATA2, ADATA3)
  * menjadi 4 word 32-bit yang telah di-interleave per 4-bit nibble untuk instruksi `out pins, 4` PIO.
  *
- * @param lane0_sample32  Sampel 32-bit MSB-aligned untuk ADATA0 (FL atau FR)
- * @param lane1_sample32  Sampel 32-bit MSB-aligned untuk ADATA1 (SL atau SR)
+ * @param lane0_sample32  Sampel 32-bit MSB-aligned untuk ADATA0 (SL atau FR)
+ * @param lane1_sample32  Sampel 32-bit MSB-aligned untuk ADATA1 (FL atau SR)
  * @param lane2_sample32  Sampel 32-bit MSB-aligned untuk ADATA2 (C  atau LFE)
  * @param lane3_sample32  Sampel 32-bit MSB-aligned untuk ADATA3 (Back L atau Back R)
  * @param pio_words_out   Output 4 x uint32_t siap dimasukkan ke FIFO PIO / Ring Buffer DMA.

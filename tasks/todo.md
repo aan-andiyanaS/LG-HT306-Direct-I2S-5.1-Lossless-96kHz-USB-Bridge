@@ -501,6 +501,15 @@ aw_st = transport.state; st = raw_st() if callable(raw_st) else raw_st).
     1. Menyusun dokumen rencana publikasi ilmiah internasional di `docs/intent/rencana-publikasi-jurnal-internasional.md` berdasarkan Strategi Opsi B (4 makalah spesialis lintas bidang dengan rantai sitasi bebas *self-plagiarism*).
     2. Merinci rekomendasi judul utama & alternatif (Bahasa Inggris standar IEEE/Elsevier), rumusan masalah (*research gap*), kontribusi kebaruan (*novelty*), pemetaan file kode sumber, metrik evaluasi eksperimen, daftar target jurnal Scopus Q1/Q2, serta urutan prioritas penulisan untuk ke-4 makalah.
   - Files: `docs/intent/rencana-publikasi-jurnal-internasional.md`, `tasks/todo.md`
+- [x] **Slice 36: Fitur Bit-Depth Quantization Experiment Lab (`24 → 1 bit`) di Tab Test (Non-Bit-Perfect Guarded)**
+  - Acceptance:
+    1. Menambahkan `experiment_mode` (default `false`), `experiment_bit_depth` (`1..24`, default `24`), dan `experiment_dither` (TPDF Dither `ON/OFF`) pada `AudioDspSettings` di `pc_stream_app/src/app_state.h`.
+    2. Mengimplementasikan `NextTpdfDither`, `ComputeExperimentCodecShiftCode`, dan `QuantizePcm24Block` pada `pc_stream_app/src/audio_rate_dsp.h`, serta mengintegrasikannya ke `pc_stream_app/src/audio_capture.cpp` (hanya aktif ketika `!bit_perfect && experiment_mode`, dengan pembaruan `telemetry.bit_depth` live).
+    3. Menambahkan persistensi `config.json`, handler IPC `set_experiment`, pengunci otomatis saat beralih ke mode/profil `Bit-Perfect`, dan telemetri di `pc_stream_app/src/main_webview.cpp`.
+    4. Menambahkan panel *Bit-Depth Experiment Lab (`24 → 1 bit`)* pada `pc_stream_app/ui/views/tab_test.html`, pengendali `window.experimentEngine` di `pc_stream_app/ui/js/test.js`, serta sinkronisasi di `pc_stream_app/ui/js/telemetry.js`.
+    5. Verifikasi: `test_audio_rate_dsp.exe` lulus 13/13 suite (termasuk `TestBitDepthQuantizerAndCodecRoundTrip` untuk `24..1 bit` Dither ON/OFF), build `ht306_desktop_app.exe` exit 0, `bundle_ui.py --verify` lulus 7/7 tab, dan `verify_end_to_end.py` lulus 100%.
+  - Files: `pc_stream_app/src/app_state.h`, `pc_stream_app/src/audio_rate_dsp.h`, `pc_stream_app/src/audio_capture.cpp`, `pc_stream_app/src/main_webview.cpp`, `pc_stream_app/ui/views/tab_test.html`, `pc_stream_app/ui/js/test.js`, `pc_stream_app/ui/js/telemetry.js`, `pc_stream_app/ui/index.html`, `pc_stream_app/tests/test_audio_rate_dsp.cpp`, `tasks/todo.md`
+
 - [x] **Slice 36: Eksekusi Opsi 1 + Opsi 2 (Optimasi Efisiensi RP2350/PC, Perbaikan Bug Interaksi UI, Pembersihan Dead Code & Validasi Pelestarian Fitur)**
   - Acceptance:
     1. **Firmware RP2350 (`firmware/`):**

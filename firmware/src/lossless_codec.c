@@ -75,14 +75,9 @@ static inline uint32_t br_get(BitReader_t *br, uint8_t nbits) {
     if (nbits == 0U) {
         return 0U;
     }
-    while (br->avail < nbits) {
-        if (br->pos < br->len) {
-            br->acc |= ((uint64_t)br->buf[br->pos++]) << br->avail;
-            br->avail = (uint8_t)(br->avail + 8U);
-        } else {
-            br->underflow = true;
-            return 0U;
-        }
+    if (br->avail < nbits) {
+        br->underflow = true;
+        return 0U;
     }
     uint32_t mask = (nbits >= 32U) ? 0xFFFFFFFFU : ((1U << nbits) - 1U);
     uint32_t val = (uint32_t)br->acc & mask;
@@ -95,29 +90,6 @@ static inline uint32_t br_get(BitReader_t *br, uint8_t nbits) {
 static inline int32_t sext24(int32_t v) {
     int32_t u = (int32_t)((uint32_t)v & 0x00FFFFFFU);
     return (u ^ 0x00800000) - 0x00800000;
-}
-
-static inline int32_t shift_sample_24(int32_t raw, uint8_t shift_bits) {
-    int32_t s = sext24(raw);
-    if (shift_bits == 0U) {
-        return s;
-    }
-    int32_t half = 1 << (shift_bits - 1U);
-    int32_t max_v = (1 << (23U - shift_bits)) - 1;
-    int32_t min_v = -(1 << (23U - shift_bits));
-    int32_t q = (s >= 0) ? ((s + half) >> shift_bits) : -(((-s) + half) >> shift_bits);
-    if (q > max_v) {
-        q = max_v;
-    }
-    if (q < min_v) {
-        q = min_v;
-    }
-    return q;
-}
-
-static inline uint32_t zz_enc(int32_t r) {
-    uint32_t u = (uint32_t)r;
-    return (u << 1U) ^ (0U - (u >> 31U));
 }
 
 static inline int32_t zz_dec(uint32_t z) {
@@ -137,30 +109,8 @@ static inline int32_t predict_order4_32(uint8_t n, int32_t p1, int32_t p2, int32
     return (int32_t)upred;
 }
 
-// ponytail: 24-bit signed inputs bounded to |15 * 2^23| << INT32_MAX, safely reuses 32-bit ALU
-static inline int32_t predict_order4_24(uint8_t n, int32_t p1, int32_t p2, int32_t p3, int32_t p4) {
-    return sext24(predict_order4_32(n, p1, p2, p3, p4));
-}
-
 static inline uint32_t predict_order4_steady_u32(int32_t p1, int32_t p2, int32_t p3, int32_t p4) {
     return (4U * (uint32_t)p1) - (6U * (uint32_t)p2) + (4U * (uint32_t)p3) - (uint32_t)p4;
-}
-
-// ponytail: single-cycle CLZ replaces while-loop log2 estimation (GCC/Clang & MSVC portable)
-static inline uint8_t optimal_rice_k(uint64_t sum_zz, uint8_t count, uint8_t max_k) {
-    uint32_t mean = (count > 0U) ? (uint32_t)(sum_zz / count) : 0U;
-    if (mean <= 1U) {
-        return 0U;
-    }
-    uint8_t k;
-#if defined(_MSC_VER)
-    unsigned long msb_idx = 0UL;
-    (void)_BitScanReverse(&msb_idx, (unsigned long)mean);
-    k = (uint8_t)msb_idx;
-#else
-    k = (uint8_t)(31U - (uint32_t)__builtin_clz(mean));
-#endif
-    return (k > max_k) ? max_k : k;
 }
 
 /* LUT CRC-8 polinomial 0x07 ditempatkan di SRAM (__not_in_flash) untuk eksekusi ~8-10x lebih cepat */
@@ -192,6 +142,51 @@ uint8_t HT306_RAM_FUNC(ht306_crc8_update)(uint8_t init, const uint8_t *data, siz
 }
 
 #if !defined(PICO_BUILD) || defined(HT306_ENABLE_EMBEDDED_ENCODER)
+static inline int32_t shift_sample_24(int32_t raw, uint8_t shift_bits) {
+    int32_t s = sext24(raw);
+    if (shift_bits == 0U) {
+        return s;
+    }
+    int32_t half = 1 << (shift_bits - 1U);
+    int32_t max_v = (1 << (23U - shift_bits)) - 1;
+    int32_t min_v = -(1 << (23U - shift_bits));
+    int32_t q = (s >= 0) ? ((s + half) >> shift_bits) : -(((-s) + half) >> shift_bits);
+    if (q > max_v) {
+        q = max_v;
+    }
+    if (q < min_v) {
+        q = min_v;
+    }
+    return q;
+}
+
+static inline uint32_t zz_enc(int32_t r) {
+    uint32_t u = (uint32_t)r;
+    return (u << 1U) ^ (0U - (u >> 31U));
+}
+
+// ponytail: 24-bit signed inputs bounded to |15 * 2^23| << INT32_MAX, safely reuses 32-bit ALU
+static inline int32_t predict_order4_24(uint8_t n, int32_t p1, int32_t p2, int32_t p3, int32_t p4) {
+    return sext24(predict_order4_32(n, p1, p2, p3, p4));
+}
+
+// ponytail: single-cycle CLZ replaces while-loop log2 estimation (GCC/Clang & MSVC portable)
+static inline uint8_t optimal_rice_k(uint64_t sum_zz, uint8_t count, uint8_t max_k) {
+    uint32_t mean = (count > 0U) ? (uint32_t)(sum_zz / count) : 0U;
+    if (mean <= 1U) {
+        return 0U;
+    }
+    uint8_t k;
+#if defined(_MSC_VER)
+    unsigned long msb_idx = 0UL;
+    (void)_BitScanReverse(&msb_idx, (unsigned long)mean);
+    k = (uint8_t)msb_idx;
+#else
+    k = (uint8_t)(31U - (uint32_t)__builtin_clz(mean));
+#endif
+    return (k > max_k) ? max_k : k;
+}
+
 static inline int32_t predict_by_code(
     uint8_t pred_code,
     uint8_t n,
@@ -250,7 +245,7 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
         uint32_t all_or = 0U;
         const size_t total_samples = (size_t)num_frames * HT306_NUM_CHANNELS;
         for (size_t i = 0U; i < total_samples; ++i) {
-            all_or |= ((uint32_t)sext24(pcm_in[i]) & 0x00FFFFFFU);
+            all_or |= ((uint32_t)pcm_in[i] & 0x00FFFFFFU);
         }
         if (all_or != 0U && (all_or & 0xFFU) == 0U) {
             shift_code = 4U; /* 16-in-24 bit-exact wasted-bits removal */
@@ -443,13 +438,36 @@ HT306_CodecStatus_t ht306_lossless_encode_frame(
 }
 #endif
 
-static inline bool decode_rice_sample(BitReader_t *br, uint8_t k, uint8_t escape_bits, uint32_t *zz_out) {
-    uint32_t q = 0U;
-    while (br_get(br, 1U) == 1U) {
-        if (++q > HT306_RICE_ESCAPE_QUOTIENT) {
-            return false;
-        }
+static inline void br_refill(BitReader_t *br) {
+    while (br->avail <= 56U && br->pos < br->len) {
+        br->acc |= ((uint64_t)br->buf[br->pos++]) << br->avail;
+        br->avail = (uint8_t)(br->avail + 8U);
     }
+}
+
+static inline uint32_t ctz32_nonzero(uint32_t x) {
+#if defined(_MSC_VER)
+    unsigned long idx = 0UL;
+    (void)_BitScanForward(&idx, (unsigned long)x);
+    return (uint32_t)idx;
+#else
+    return (uint32_t)__builtin_ctz(x);
+#endif
+}
+
+static inline bool decode_rice_sample(BitReader_t *br, uint8_t k, uint8_t escape_bits, uint32_t *zz_out) {
+    if (br->avail < 48U) {
+        br_refill(br);
+    }
+    uint32_t inv = ~(uint32_t)br->acc;
+    uint32_t q = (inv == 0U) ? 32U : ctz32_nonzero(inv);
+    if (q > HT306_RICE_ESCAPE_QUOTIENT || (uint8_t)(q + 1U) > br->avail) {
+        br->underflow = true;
+        return false;
+    }
+    br->acc >>= (q + 1U);
+    br->avail = (uint8_t)(br->avail - (uint8_t)(q + 1U));
+
     uint32_t zz = (q == HT306_RICE_ESCAPE_QUOTIENT)
                 ? br_get(br, escape_bits)
                 : ((q << k) | br_get(br, k));
@@ -458,6 +476,24 @@ static inline bool decode_rice_sample(BitReader_t *br, uint8_t k, uint8_t escape
     }
     *zz_out = zz;
     return true;
+}
+
+static inline void store_decoded_sample(
+    int32_t s,
+    bool is_32bit,
+    uint8_t shift_bits,
+    uint8_t i2s_shift,
+    size_t idx,
+    int32_t *pcm24_out,
+    int32_t *i2s32_msb_out)
+{
+    if (pcm24_out) {
+        int32_t s_out = (!is_32bit && shift_bits > 0U) ? sext24((int32_t)((uint32_t)s << shift_bits)) : s;
+        pcm24_out[idx] = is_32bit ? (int32_t)(s_out >> 8) : s_out;
+    }
+    if (i2s32_msb_out) {
+        i2s32_msb_out[idx] = (int32_t)((uint32_t)s << i2s_shift);
+    }
 }
 
 HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
@@ -507,6 +543,7 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
 
     const uint8_t shift_code = (uint8_t)((hdr.flags & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
     const uint8_t shift_bits = (uint8_t)(shift_code * 2U);
+    const uint8_t i2s_shift = is_32bit ? 0U : (uint8_t)(8U + shift_bits);
     const bool is_verbatim = (hdr.flags & HT306_FLAG_VERBATIM_RAW) != 0U;
     const size_t bytes_per_sample = is_32bit ? 4U : 3U;
 
@@ -596,13 +633,7 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
             s0 = sext24((int32_t)u24);
         }
         p1[ch] = p2[ch] = p3[ch] = p4[ch] = s0;
-        int32_t s_out = (!is_32bit && shift_bits > 0U) ? sext24((int32_t)((uint32_t)s0 << shift_bits)) : s0;
-        if (pcm24_out) {
-            pcm24_out[ch] = is_32bit ? (int32_t)(s_out >> 8) : s_out;
-        }
-        if (i2s32_msb_out) {
-            i2s32_msb_out[ch] = is_32bit ? s_out : (int32_t)((uint32_t)s_out << 8U);
-        }
+        store_decoded_sample(s0, is_32bit, shift_bits, i2s_shift, ch, pcm24_out, i2s32_msb_out);
     }
 
     BitReader_t br = {
@@ -643,13 +674,7 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
             p2[ch] = p1[ch];
             p1[ch] = s;
 
-            int32_t s_out = (!is_32bit && shift_bits > 0U) ? sext24((int32_t)((uint32_t)s << shift_bits)) : s;
-            if (pcm24_out) {
-                pcm24_out[base + ch] = is_32bit ? (int32_t)(s_out >> 8) : s_out;
-            }
-            if (i2s32_msb_out) {
-                i2s32_msb_out[base + ch] = is_32bit ? s_out : (int32_t)((uint32_t)s_out << 8U);
-            }
+            store_decoded_sample(s, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
         }
     }
 
@@ -679,13 +704,7 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
             p2[ch] = p1[ch];
             p1[ch] = s;
 
-            int32_t s_out = (!is_32bit && shift_bits > 0U) ? sext24((int32_t)((uint32_t)s << shift_bits)) : s;
-            if (pcm24_out) {
-                pcm24_out[base + ch] = is_32bit ? (int32_t)(s_out >> 8) : s_out;
-            }
-            if (i2s32_msb_out) {
-                i2s32_msb_out[base + ch] = is_32bit ? s_out : (int32_t)((uint32_t)s_out << 8U);
-            }
+            store_decoded_sample(s, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
         }
     }
 
@@ -695,7 +714,8 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
     return HT306_CODEC_OK;
 }
 
-HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame)(
+#if !defined(PICO_BUILD)
+HT306_CodecStatus_t ht306_lossless_decode_frame(
     const uint8_t *packet_in,
     size_t packet_len,
     int32_t *pcm24_out,
@@ -711,3 +731,4 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame)(
         frames_decoded_out
     );
 }
+#endif

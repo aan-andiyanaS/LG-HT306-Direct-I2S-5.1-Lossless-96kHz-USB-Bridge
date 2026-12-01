@@ -8,6 +8,7 @@ Verifikasi End-to-End Algoritma Firmware RP2350-Zero
 
 import math
 import sys
+from pathlib import Path
 
 HT306_SYNC_WORD = 0xA55A
 HT306_NUM_CHANNELS = 6
@@ -435,7 +436,8 @@ def main():
     print(f"  -> ADATA3 (GP7 7.1)    : 0x{out_ext:08X} == 0x{test_ext:08X} [OK]")
 
     print("\n=== [TEST 3] Verifikasi Siklus Clock & Edge Timing i2s_multi.pio ===")
-    with open(r"e:\Project\HomeTheather\firmware\src\i2s_multi.pio", "r", encoding="utf-8") as f:
+    pio_path = Path(__file__).resolve().parent.parent / "firmware" / "src" / "i2s_multi.pio"
+    with open(pio_path, "r", encoding="utf-8") as f:
         pio_src = f.read()
     for line_no, line in enumerate(pio_src.splitlines(), 1):
         stripped = line.split(";")[0].strip()

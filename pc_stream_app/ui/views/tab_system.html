@@ -1,0 +1,167 @@
+<section id="tab-system" class="tab-panel">
+  <div class="masthead">
+    <div>
+      <h1 class="hero-title" data-i18n="sys_h1">Sistem, Hardware Bridge &amp; Log</h1>
+      <p class="hero-sub" data-i18n="sys_sub">Konfigurasi tersimpan ke %APPDATA%\HT306Bridge\config.json dan seluruh jejak runtime bridge terekam langsung ke sub-tab Log &amp; Diagnostik.</p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button type="button" class="btn-swiss" id="set-reset-btn" data-i18n="set_reset">Reset Pabrik</button>
+      <button type="button" class="btn-swiss is-primary" id="set-save-btn" data-i18n="set_save">Simpan Konfigurasi</button>
+    </div>
+  </div>
+
+  <div class="subtab-strip">
+    <div class="subtab-nav" id="sys-subtab-nav" role="tablist" aria-label="Sub-halaman Sistem">
+      <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-sys-sub="cfg">
+        <svg class="svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2.2" fill="var(--color-bg-sidebar)"/>
+          <line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2" fill="var(--color-bg-sidebar)"/>
+          <line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2.2" fill="var(--color-bg-sidebar)"/>
+        </svg>
+        <span data-i18n="sub_cfg">Konfigurasi &amp; Bridge</span>
+      </button>
+      <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-sys-sub="log">
+        <svg class="svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+        </svg>
+        <span data-i18n="sub_log">Log &amp; Diagnostik</span>
+        <span class="count-pill is-idle" id="sys-unread-pill">0</span>
+      </button>
+    </div>
+    <span class="swiss-meta" data-i18n="sub_hint">Perubahan konfigurasi di sub-tab kiri tetap tercatat otomatis ke buffer Log Live.</span>
+  </div>
+
+  <!-- SUB-VIEW 1: KONFIGURASI & BRIDGE -->
+  <div id="sys-sub-cfg" class="sys-subview is-active">
+    <div class="rule-grid rule-cols-2">
+      <div class="col-cell" style="padding:18px; justify-content:space-between; gap:16px;">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:10px; border-bottom:1px solid var(--color-border-subtle);">
+            <span class="swiss-head-title" data-i18n="set_src_hdr">Sumber Audio &amp; Driver Windows</span>
+            <span class="swiss-meta" style="color:var(--color-status-ok);">VB-CABLE · WASAPI</span>
+          </div>
+          <div class="spec-kv" style="border-top:none; padding-top:0;">
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_kv_src">Sumber Capture</span><span style="color:var(--color-status-ok);" id="set-kv-src-val">VB-CABLE Output (eCapture 5.1)</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_kv_ep">Endpoint Render</span><span id="set-kv-ep-val">CABLE Input (LG HT306 Virtual)</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_kv_path">Jalur Capture</span><span data-i18n="set_kv_path_val">Terkunci · Exclusive-Safe Direct</span></div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; background:var(--color-bg-sidebar); border:1px solid var(--color-border-subtle);">
+            <div>
+              <div style="font-size:12px; font-weight:600;" data-i18n="set_ep_title">Endpoint Audio Taskbar (VB-CABLE)</div>
+              <div style="font-size:11px; color:var(--color-text-secondary); margin-top:2px;"><span data-i18n="set_ep_st">Status:</span> <span class="swiss-meta" id="setting-driver-status" style="color:var(--color-status-ok);" data-i18n="set_ep_ready">Terpasang &amp; Siap 5.1</span></div>
+            </div>
+            <button type="button" class="btn-swiss is-primary" id="btn-install-vbcable" data-i18n="set_drv_btn">Kelola Driver</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px; background:var(--color-bg-sidebar); border:1px solid var(--color-border-subtle);">
+            <div>
+              <div style="font-size:12px; font-weight:600;" data-i18n="set_dbg_title">Mode Debug Tanpa RP2350</div>
+              <div style="font-size:11px; color:var(--color-text-secondary); margin-top:2px;" data-i18n="set_dbg_desc">Munculkan endpoint virtual Windows walau hardware tidak tersambung.</div>
+            </div>
+            <label class="swiss-toggle" for="setting-debug-audio-toggle" style="padding:4px 6px;">
+              <input id="setting-debug-audio-toggle" type="checkbox" class="sr-only" style="position:absolute; opacity:0; width:0; height:0;"/>
+              <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-cell" style="padding:18px; justify-content:space-between; gap:16px; background:var(--color-bg-sidebar);">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:10px; border-bottom:1px solid var(--color-border-subtle);">
+            <span class="swiss-head-title" data-i18n="set_hw_hdr">Hardware Bridge</span>
+            <span class="swiss-meta" id="set-hw-fw">RP2350-Zero</span>
+          </div>
+          <div class="spec-kv" style="border-top:none; padding-top:0;">
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_hw_c1">Controller</span><span>Waveshare RP2350-Zero</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_hw_c2">USB Pipe</span><span>WinUSB EP 0x03 / 0x83</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_hw_c3">Target DAC/EQ</span><span>LG HT306 Digital Amp (PS9850)</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_hw_c4">Clock Sistem</span><span style="color:var(--color-status-ok);" id="set-hw-pll">147.43 MHz PLL</span></div>
+            <div class="spec-kv-row"><span style="color:var(--color-text-muted);" data-i18n="set_hw_c5">DMA Ring</span><span id="set-hw-dma">0 / 128 Blok (48 frm/blok)</span></div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; padding-top:12px; border-top:1px solid var(--color-border-subtle);">
+          <button type="button" class="btn-swiss" id="reboot-bootsel-btn" style="width:100%; padding:10px; color:var(--color-status-warn);" data-i18n="set_boot_btn">Reboot ke Mode BOOTSEL (.uf2)</button>
+          <div class="swiss-meta" style="text-align:center;" data-i18n="set_boot_hint">Salin ht306_rp2350_zero.uf2 ke drive RPI-RP2 setelah masuk mode BOOTSEL.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUB-VIEW 2: LOG & DIAGNOSTIK PENUH -->
+  <div id="sys-sub-log" class="sys-subview">
+    <div class="rule-grid rule-cols-4">
+      <div class="col-cell">
+        <span style="font-size:11px; color:var(--color-text-muted);" data-i18n="log_c1">Koneksi serial</span>
+        <span class="swiss-meta" style="color:var(--color-text-primary); font-weight:600;" id="log-serial-txt">— · 0x2E8A:0x4306</span>
+        <span class="swiss-meta" id="log-uptime">Uptime: 00:00:00</span>
+      </div>
+      <div class="col-cell">
+        <span style="font-size:11px; color:var(--color-text-muted);" data-i18n="log_c2">Engine PIO &amp; MUX</span>
+        <span class="swiss-meta" style="color:var(--color-status-ok); font-weight:600;" id="log-pio-txt">PIO0 Standby</span>
+        <span class="swiss-meta" id="log-mux-txt">3-Lane Direct-I2S</span>
+      </div>
+      <div class="col-cell">
+        <span style="font-size:11px; color:var(--color-text-muted);" data-i18n="log_c3">Integritas buffer</span>
+        <span class="swiss-meta" style="color:var(--color-status-ok); font-weight:600;" id="log-headroom-txt" data-i18n="log_headroom">Headroom Aman</span>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span class="swiss-meta" id="log-underrun-txt">USB: 0 · I2S: 0</span>
+          <button type="button" class="btn-swiss" id="btn-clear-buffer" style="padding:2px 6px; font-size:10px;" data-i18n="log_rst_buf">Reset</button>
+        </div>
+      </div>
+      <div class="col-cell">
+        <span style="font-size:11px; color:var(--color-text-muted);" data-i18n="log_c4">Heartbeat firmware</span>
+        <span class="swiss-meta" style="color:var(--color-text-primary); font-weight:600;" id="log-hb-txt">Menunggu RP2350…</span>
+        <span class="swiss-meta" id="log-src-txt" data-i18n="log_src">Sumber: Audio Windows (WASAPI)</span>
+      </div>
+    </div>
+
+    <div class="swiss-box" id="log-hw-vu-box">
+      <div class="swiss-head" style="padding:7px 14px;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="live-dot" id="log-vu-dot" style="background:var(--color-text-muted);"></span>
+          <span class="swiss-head-title" data-i18n="log_vu_hdr">Monitor VU Hardware RP2350 (CDC 4 Hz)</span>
+        </div>
+        <label class="swiss-toggle" for="log-vu-stream-toggle" style="padding:3px 8px;">
+          <input id="log-vu-stream-toggle" type="checkbox" class="sr-only" style="position:absolute; opacity:0; width:0; height:0;"/>
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+          <span data-i18n="log_vu_rec">Rekam VU ke Log</span>
+        </label>
+      </div>
+      <div id="log-hw-vu-line" class="swiss-meta" style="padding:8px 14px; font-size:11px; white-space:pre; overflow-x:auto; background:var(--color-bg-page);" data-i18n="log_vu_idle">Menunggu stream [VU 5.1] dari RP2350…</div>
+    </div>
+
+    <div class="swiss-box">
+      <div class="swiss-head">
+        <div class="seg-group" id="log-filter-group">
+          <button type="button" class="seg-btn is-active" data-log-flt="all"><span data-i18n="log_f_all">Semua</span> <span class="flt-cnt" id="log-cnt-all">0</span></button>
+          <button type="button" class="seg-btn" data-log-flt="debug"><span data-i18n="log_f_dbg">Debug</span> <span class="flt-cnt" id="log-cnt-debug">0</span></button>
+          <button type="button" class="seg-btn" data-log-flt="info">Info <span class="flt-cnt" id="log-cnt-info">0</span></button>
+          <button type="button" class="seg-btn" data-log-flt="warn">Warn <span class="flt-cnt" id="log-cnt-warn">0</span></button>
+          <button type="button" class="seg-btn" data-log-flt="error">Error <span class="flt-cnt" id="log-cnt-error">0</span></button>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <select id="log-sub-filter" class="swiss-select" style="width:auto; min-width:124px; padding:5px 8px;" aria-label="Subsystem filter">
+            <option value="all" data-i18n="log_sub_all">Semua Subsistem</option>
+          </select>
+          <input id="log-search" type="text" data-i18n-ph="log_search_ph" placeholder="Cari subsistem atau pesan…" class="swiss-input" style="width:170px;" aria-label="Search logs"/>
+          <label class="swiss-toggle" for="auto-scroll-toggle" style="padding:4px 8px;">
+            <input id="auto-scroll-toggle" type="checkbox" checked class="sr-only" style="position:absolute; opacity:0; width:0; height:0;"/>
+            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+            <span data-i18n="log_autoscroll">Auto-scroll</span>
+          </label>
+          <span class="swiss-meta"><span data-i18n="log_rows">Baris:</span> <strong id="log-count" style="color:var(--color-text-primary);">0</strong></span>
+          <button type="button" class="btn-swiss" id="log-folder-btn" data-i18n="log_folder">Folder Log</button>
+          <button type="button" class="btn-swiss" id="log-export-btn" data-i18n="log_export">Ekspor .log</button>
+          <button type="button" class="btn-swiss" id="log-copy-btn" data-i18n="log_copy">Salin Log</button>
+          <button type="button" class="btn-swiss" id="log-clear-btn" data-i18n="log_clear">Bersihkan</button>
+        </div>
+      </div>
+      <div class="log-terminal-wrap" id="log-terminal-wrap">
+        <div class="terminal-box" id="log-terminal"></div>
+        <button type="button" class="btn-swiss is-primary log-jump-btn" id="log-jump-latest" data-i18n="log_jump">↓ Lompat ke Terbaru</button>
+      </div>
+    </div>
+  </div>
+</section>

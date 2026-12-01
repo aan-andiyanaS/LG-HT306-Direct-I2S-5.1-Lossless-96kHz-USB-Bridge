@@ -30,6 +30,7 @@ namespace ht306::audio {
 static std::string WideToUtf8(const std::wstring& wstr) {
     if (wstr.empty()) return {};
     int size_needed = WideCharToMultiByte(CP_UTF8, 0, wstr.data(), (int)wstr.size(), NULL, 0, NULL, NULL);
+    if (size_needed <= 0) return {};
     std::string str(size_needed, 0);
     WideCharToMultiByte(CP_UTF8, 0, wstr.data(), (int)wstr.size(), &str[0], size_needed, NULL, NULL);
     return str;
@@ -414,6 +415,9 @@ bool AudioPolicyManager::EnsureCaptureEndpointActive() {
             }
             for (int attempt = 0; attempt < 10 && dwState != DEVICE_STATE_ACTIVE; ++attempt) {
                 Sleep(40);
+                if (!cap_dev && enumerator) {
+                    (void)enumerator->GetDevice(cap_id.c_str(), &cap_dev);
+                }
                 if (cap_dev) {
                     cap_dev->GetState(&dwState);
                 }

@@ -18,12 +18,14 @@ set(DESKTOP_APP_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/../firmware/src/lossless_codec.c
 )
 
+if(WIN32)
+    enable_language(RC)
+    list(APPEND DESKTOP_APP_SOURCES resources/ht306.rc)
+endif()
+
 add_executable(ht306_desktop_app WIN32
     ${DESKTOP_APP_SOURCES}
 )
-
-set_property(TARGET ht306_desktop_app PROPERTY CXX_STANDARD 17)
-set_property(TARGET ht306_desktop_app PROPERTY CXX_STANDARD_REQUIRED ON)
 
 target_include_directories(ht306_desktop_app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -55,7 +57,7 @@ target_link_libraries(ht306_desktop_app PRIVATE
 if(MSVC)
     target_compile_options(ht306_desktop_app PRIVATE /O2 /W3)
 else()
-    target_compile_options(ht306_desktop_app PRIVATE -O3 -Wall -Wno-unused-variable)
+    target_compile_options(ht306_desktop_app PRIVATE -O3 -Wall)
     target_link_options(ht306_desktop_app PRIVATE -static-libgcc -static-libstdc++)
 endif()
 
@@ -63,10 +65,16 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_ui.py)
     add_custom_target(bundle_ui
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/bundle_ui.py --inline-scripts
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:ht306_desktop_app>/ui
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_SOURCE_DIR}/ui/index.html
+            $<TARGET_FILE_DIR:ht306_desktop_app>/ui/index.html
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Assembling modular UI views and scripts into self-contained index.html"
     )
     add_dependencies(ht306_desktop_app bundle_ui)
+else()
+    message(WARNING "Python3 not found or bundle_ui.py missing; ui/index.html will not be re-bundled.")
 endif()
 
 add_custom_command(TARGET ht306_desktop_app POST_BUILD
@@ -79,13 +87,13 @@ add_custom_command(TARGET ht306_desktop_app POST_BUILD
 # ==============================================================================
 # Target: test_audio_rate_dsp (Host Unit Tests for DSP, 7.1/4.0, Polyphase LUT, & 24-bit Codec)
 # ==============================================================================
+enable_testing()
+
 add_executable(test_audio_rate_dsp
     tests/test_audio_rate_dsp.cpp
+    src/app_state.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../firmware/src/lossless_codec.c
 )
-
-set_property(TARGET test_audio_rate_dsp PROPERTY CXX_STANDARD 17)
-set_property(TARGET test_audio_rate_dsp PROPERTY CXX_STANDARD_REQUIRED ON)
 
 target_include_directories(test_audio_rate_dsp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -98,3 +106,5 @@ else()
     target_compile_options(test_audio_rate_dsp PRIVATE -O3 -Wall -Wextra)
     target_link_options(test_audio_rate_dsp PRIVATE -static-libgcc -static-libstdc++)
 endif()
+
+add_test(NAME AudioRateDspTests COMMAND test_audio_rate_dsp)

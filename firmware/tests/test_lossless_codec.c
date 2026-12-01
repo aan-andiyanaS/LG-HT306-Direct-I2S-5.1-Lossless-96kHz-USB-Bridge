@@ -106,7 +106,7 @@ static void deinterleave_pio_words_4lanes(const uint32_t words[4], uint32_t lane
 }
 
 static int test_verbatim_white_noise(void) {
-    printf("\n[3/6] Menjalankan Uji White Noise & Full-Scale Clipping Verbatim Fallback (24-bit & 32-bit)...\n");
+    printf("\n[3/11] Menjalankan Uji White Noise & Full-Scale Clipping Verbatim Fallback (24-bit & 32-bit)...\n");
 
     int32_t pcm_in[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
     int32_t pcm_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
@@ -209,7 +209,7 @@ static int test_verbatim_white_noise(void) {
 }
 
 static int test_extreme_boundaries(void) {
-    printf("\n[4/6] Menjalankan Uji Nilai Batas Ekstrem (INT24_MIN/MAX & INT32_MIN/MAX)...\n");
+    printf("\n[4/11] Menjalankan Uji Nilai Batas Ekstrem (INT24_MIN/MAX & INT32_MIN/MAX)...\n");
 
     int32_t pcm_in[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
     int32_t pcm_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
@@ -277,7 +277,7 @@ static int test_extreme_boundaries(void) {
 }
 
 static int test_header_crc_and_guards(void) {
-    printf("\n[5/6] Menjalankan Uji Korupsi Header (CRC-8), Flag Tak Didukung, & Guard out_frames_cap...\n");
+    printf("\n[5/11] Menjalankan Uji Korupsi Header (CRC-8), Flag Tak Didukung, & Guard out_frames_cap...\n");
 
     int32_t pcm_in[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
     int32_t pcm_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
@@ -344,7 +344,7 @@ static int test_header_crc_and_guards(void) {
 }
 
 static int test_i2s_ring_wraparound_and_mapping(void) {
-    printf("\n[6/6] Menjalankan Uji i2s_engine Wraparound (0xFFFFFFFE -> 0x00000002), In-Flight Guard, & 4-Lane Mapping...\n");
+    printf("\n[6/11] Menjalankan Uji i2s_engine Wraparound (0xFFFFFFFE -> 0x00000002), In-Flight Guard, & 4-Lane Mapping...\n");
 
     if (!ht306_i2s_engine_init(HT306_SAMPLE_RATE_96000)) {
         printf("[GAGAL] ht306_i2s_engine_init gagal!\n");
@@ -359,11 +359,11 @@ static int test_i2s_ring_wraparound_and_mapping(void) {
         for (size_t n = 0U; n < HT306_DMA_BLOCK_FRAMES; ++n) {
             int32_t *row = &blocks_in[b][n * 6U];
             uint32_t tag = (b << 24U) | ((uint32_t)n << 16U);
-            row[0] = (int32_t)(tag | 0x0101U); /* FL -> ADATA0 Left */
+            row[0] = (int32_t)(tag | 0x0101U); /* FL -> ADATA1 Left */
             row[1] = (int32_t)(tag | 0x0202U); /* FR -> ADATA0 Right */
             row[2] = (int32_t)(tag | 0x0303U); /* C  -> ADATA2 Left */
             row[3] = (int32_t)(tag | 0x0404U); /* LFE-> ADATA2 Right */
-            row[4] = (int32_t)(tag | 0x0505U); /* SL -> ADATA1 Left */
+            row[4] = (int32_t)(tag | 0x0505U); /* SL -> ADATA0 Left */
             row[5] = (int32_t)(tag | 0x0606U); /* SR -> ADATA1 Right */
         }
 
@@ -494,7 +494,7 @@ static void interleave_bitexact_ref(
 }
 
 static int test_crc8_lut_bitexact(void) {
-    printf("\n[7/9] Menjalankan Uji CRC-8 LUT 256-Entry vs Referensi Bit-by-Bit...\n");
+    printf("\n[7/11] Menjalankan Uji CRC-8 LUT 256-Entry vs Referensi Bit-by-Bit...\n");
     for (uint32_t init = 0U; init < 256U; init += 17U) {
         for (uint32_t v = 0U; v < 256U; ++v) {
             uint8_t byte = (uint8_t)v;
@@ -520,7 +520,7 @@ static int test_crc8_lut_bitexact(void) {
 }
 
 static int test_i2s_lut_4lanes_bitexact(void) {
-    printf("\n[8/9] Menjalankan Uji I2S 4-Lane LUT vs Referensi Bit-by-Bit (Termasuk Non-Zero Lane 3)...\n");
+    printf("\n[8/11] Menjalankan Uji I2S 4-Lane LUT vs Referensi Bit-by-Bit (Termasuk Non-Zero Lane 3)...\n");
     const uint32_t edges[6] = {
         0x00000000U, 0xFFFFFFFFU, 0x80000000U, 0x00000001U, 0x55555555U, 0xAAAAAAAAU
     };
@@ -551,7 +551,7 @@ static int test_i2s_lut_4lanes_bitexact(void) {
 }
 
 static int test_usb_reassembler_bulk_memcpy(void) {
-    printf("\n[9/9] Menjalankan Uji USB Bulk Reassembler (Bulk memcpy + Chunking 64-Byte + Sync Recovery)...\n");
+    printf("\n[9/11] Menjalankan Uji USB Bulk Reassembler (Bulk memcpy + Chunking 64-Byte + Sync Recovery)...\n");
 
     int32_t pcm[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
     generate_multichannel_96k_signal_24bit(pcm, HT306_SUBFRAME_SAMPLES, 0U, false);
@@ -615,7 +615,7 @@ static int test_usb_reassembler_bulk_memcpy(void) {
 }
 
 static int test_i2s_per_block_rate_tagging(void) {
-    printf("\n[10/10] Menjalankan Uji Per-Block Rate Tagging (48 kHz -> 96 kHz -> 48 kHz)...\n");
+    printf("\n[10/11] Menjalankan Uji Per-Block Rate Tagging (48 kHz -> 96 kHz -> 48 kHz)...\n");
 
     if (!ht306_i2s_engine_init(HT306_SAMPLE_RATE_48000)) {
         printf("[GAGAL] Init I2S 48 kHz gagal!\n");
@@ -753,7 +753,7 @@ int main(void) {
     uint8_t packet[HT306_MAX_PACKET_BYTES];
 
     /* --- Bagian 1: Pengujian 24-bit 96 kHz --- */
-    printf("\n[1/6] Menjalankan Uji 24-bit 96 kHz 6-Channel (576.000 sampel)...\n");
+    printf("\n[1/11] Menjalankan Uji 24-bit 96 kHz 6-Channel (576.000 sampel)...\n");
     for (uint32_t sf = 0; sf < total_subframes; ++sf) {
         bool is_transient_test = (sf % 250U == 125U);
         generate_multichannel_96k_signal_24bit(
@@ -836,7 +836,7 @@ int main(void) {
            (double)total_raw_bytes / 1000.0, kb_per_sec, ratio_pct, max_packet_size);
 
     /* --- Bagian 2: Pengujian 32-bit True Studio Master 96 kHz --- */
-    printf("\n[2/6] Menjalankan Uji 32-bit 96 kHz 6-Channel True Studio Master (576.000 sampel)...\n");
+    printf("\n[2/11] Menjalankan Uji 32-bit 96 kHz 6-Channel True Studio Master (576.000 sampel)...\n");
     size_t total_32_raw = 0;
     size_t total_32_packed = 0;
     size_t max_32_packet = 0;
