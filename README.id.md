@@ -25,6 +25,13 @@ Proyek ini memotong jalur analog tersebut dan menyuntikkan **6-Channel Digital I
 * **Menembus Batas USB 1.1 Full-Speed untuk `96 kHz / 24-bit 5.1`:** Memadatkan aliran `1.728,0 KB/detik` menjadi **`716,1 KB/detik` (`41,4%`)** menggunakan algoritma *Real-Time Lossless Adaptive Order 0/1/2/4 + Wasted-Bits & Escaped Golomb-Rice* (`0 bit error`, latensi `< 0,03 ms` di `Core 1`).
 * **EQ Bawaan LG HT306 Tetap Aktif:** Jalur kontrol **`I2C` (`SDA`/`SCL`)** dari chip utama **`MediaTek MT1389MH` (`IC501`)** dibiarkan utuh sehingga seluruh preset **69-Band Hardware EQ** (*Bass Blast, Natural, Pop, Classic, Volume*) tetap berfungsi lewat remote asli LG.
 
+### Pratinjau Visual (Konsol Desktop & Integrasi Hardware)
+
+| Dashboard Desktop HT306 Digital DDC (`96 kHz / 24-bit 5.1`) | `RP2350-Zero` Terhubung ke Mainboard `LG HT306` (`IC602`) |
+| :---: | :---: |
+| ![Dashboard Desktop HT306 Digital DDC](docs/images/ht306-dashboard-ui.png) | ![RP2350-Zero Terhubung ke Board LG HT306](docs/images/ht306-rp2350-hardware.jpg) |
+| *Konsol aplikasi native C++17 WebView2 dengan pemantauan VU 6-kanal real-time, stream lossless `96.0 kHz`, serta telemetri micro-ASRC dan buffer DMA.* | *Modul Waveshare `RP2350-Zero` terpasang di atas mainboard `LG HT306 (EAX63554302)` dengan kabel I2S tersambung ke jajaran resistor damping menuju `IC602 (Pulsus PS9850)`.* |
+
 ---
 
 ## 2. Cara Kerja & Diagram Arsitektur Garis Besar
