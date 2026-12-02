@@ -29,50 +29,30 @@ The following diagram illustrates the complete audio journey from digital source
 
 ```mermaid
 flowchart TB
-    subgraph S1["1. JRiver Media Center (Player & DSP Engine)"]
-        direction TB
-        JR_FILE["Source Media File\nStereo 2.0 or 5.1 Surround\nFLAC, WAV, MKV, MP3, Studio Master"]
-        JR_DSP["64-Bit Audio Engine & DSP Studio\nParametric EQ, Room Correction & Volume\nDouble-precision math prevents quantization loss"]
-        JR_OUT["JRiver WASAPI Output\nTarget: 'LG HT306 Home Theater'\nSupports WASAPI Exclusive or Shared Mode"]
-
-        JR_FILE --> JR_DSP --> JR_OUT
+    subgraph S1["1. JRiver Media Center"]
+        direction LR
+        JR_FILE["Media Source\n(2.0 or 5.1 PCM)"] --> JR_DSP["64-Bit DSP Studio\n(EQ, Room, Vol)"] --> JR_OUT["WASAPI Output\n(Exclusive / Shared)"]
     end
 
-    subgraph S2["2. VB-Cable (Virtual Two-Door Audio Tunnel)"]
-        direction TB
-        VBC_IN["Playback Pin - Front Door\nDevice Name: 'LG HT306 Home Theater'\nLocked exclusively by JRiver bit-perfect"]
-        VBC_PIPE["VB-Cable Kernel Driver (WDM)\nInstantly mirrors sample buffers\nfrom Playback Pin to Recording Pin"]
-        VBC_OUT["Recording Pin - Back Door\nDevice Name: 'LG HT306 Loopback Stream'\nAuto-activated by the HT306 Desktop App"]
-
-        VBC_IN -->|"Stream In"| VBC_PIPE -->|"Mirrored Out"| VBC_OUT
+    subgraph S2["2. VB-Cable Virtual Tunnel"]
+        direction LR
+        VBC_IN["Playback Pin\n'LG HT306 Home Theater'"] --> VBC_PIPE["WDM Kernel Mirror"] --> VBC_OUT["Recording Pin\n'LG HT306 Loopback Stream'"]
     end
 
-    subgraph S3["3. HT306 Desktop Host App (Audio Courier & DSP Engine)"]
-        direction TB
-        APP_POLICY["Windows Audio Policy Guard\nAuto-activates 'LG HT306 Loopback Stream'\n& switches default speaker on RP2350 hotplug"]
-        APP_CAP["Audio Capture Engine\nCaptures from the Recording Pin (eCapture)\nZero collision with JRiver's Exclusive lock"]
-        APP_DSP["Channel Normalizer & Resampling DSP\n1. Normalizes stereo/mono into 6 channels (5.1)\n2. Clamps / resamples safely to <= 96 kHz\n3. Trims, gain smoothing, limiter & UI VU meters"]
-        APP_PACK["Lossless Real-Time Delta-Rice Encoder\nPacks 48 samples per subframe with CRC-8\nShrinks bandwidth by ~59% for USB Full-Speed"]
-        APP_USB["WinUSB Bulk Streamer\nTransmits packets via Endpoint 0x03 OUT"]
-
-        APP_POLICY -.->|"Activate & Unmute"| VBC_OUT
-        APP_CAP --> APP_DSP --> APP_PACK --> APP_USB
+    subgraph S3["3. HT306 Desktop Host App (pc_stream_app)"]
+        direction LR
+        APP_POLICY["AudioPolicyManager\n(COM Endpoint Guard)"] -.->|"Activate"| VBC_OUT
+        APP_CAP["WASAPI Capture"] --> APP_DSP["PC DSP Filter Chain\n(See §6.5)"] --> APP_PACK["Adaptive Codec + ABR\n(See Doc 02)"] --> APP_USB["8-Slot WinUSB TX\n(EP 0x03 OUT)"]
     end
 
-    subgraph S4["4. Waveshare RP2350-Zero & LG HT306 Amplifier"]
-        direction TB
-        RP_RX["Core 0: TinyUSB Receiver\nReassembles USB byte stream into packets\nUpdates status LED & CDC diagnostic monitor"]
-        RP_DEC["Core 1: Lossless Unpacker (< 0.03 ms)\nReconstructs bit-exact 32-bit PCM 6-channel\nAdapts clock to 48 kHz or 96 kHz dynamically"]
-        RP_I2S["PIO0 Multi-Lane I2S & Chained DMA\nGenerates physical clock and data pulses\nGP2..GP6: LRCK, BCK, ADATA0..ADATA2"]
-        LG_AMP["LG HT306 Mainboard (AUX Mode)\nPulsus PS9850 Processor + TAS5352 Power Stage\nStock LG EQ presets & Remote control fully intact"]
-        SPK["6 Physical Surround Speakers (5.1)\nFront L/R, Center, Subwoofer LFE, Surround L/R"]
-
-        RP_RX --> RP_DEC --> RP_I2S --> LG_AMP --> SPK
+    subgraph S4["4. RP2350-Zero & LG HT306 Hardware"]
+        direction LR
+        RP_RX["Core 0: USB RX\n& Reassembler"] --> RP_DEC["Core 1: SRAM\nUnpacker"] --> RP_I2S["PIO0 4-Lane I2S\n& Chained DMA"] --> LG_AMP["IC602 PS9850\n+ TI TAS5352"] --> SPK["6 Speakers (5.1)"]
     end
 
-    JR_OUT ==>|"Audio Stream In\n(WASAPI Exclusive OK)"| VBC_IN
-    VBC_OUT ==>|"Captured by App\n(No Exclusive Lock Clash)"| APP_CAP
-    APP_USB ==>|"USB Type-C Cable\nLossless Stream (0xA55A Sync)"| RP_RX
+    JR_OUT ==>|"Audio Stream"| VBC_IN
+    VBC_OUT ==>|"eCapture (No Lock Clash)"| APP_CAP
+    APP_USB ==>|"USB Bulk (0xA55A)"| RP_RX
 ```
 
 ---
@@ -163,35 +143,67 @@ flowchart LR
 
 Before audio leaves Windows toward the USB bridge, `pc_stream_app` routes every frame through an ordered chain of deterministic filters inside `AudioCapture::EmitProcessedFrames6Ch()`. Each stage handles a concrete acoustic, electrical, or bandwidth problem—without distorting clean signals when disabled or bypassed in **Bit-Perfect Mode**:
 
+### Main PC DSP Chain (`Overview`)
+
+```mermaid
+flowchart LR
+    D1["1. WASAPI Decode"] --> D2["2. Channel Normalizer"] --> BP{"Bit-Perfect?"}
+    BP -->|"No"| D3["3. RateResampler6Ch\n& Micro-ASRC"]
+    D3 --> D4["4. StudioSurroundShaper"]
+    D4 --> D5["5. Topology Fold-Down"]
+    D5 --> D6["6. Gain & Soft Limiter"]
+    D6 --> D7["7. Spatial & Lip-Sync Delay"]
+    D7 --> D8["8. Silence Gate"]
+    BP -->|"Yes (Bypass 3..7)"| D8
+    D8 --> D9["9. Adaptive Codec + ABR"] --> D10["10. WinUSB EP 0x03"]
+```
+
+#### Sub-Flow A: Resampler & Closed-Loop `Micro-ASRC` (`RateResampler6Ch`)
+
 ```mermaid
 flowchart TD
-    WASAPI["1. WASAPI Event-Driven Capture\n(Decode Float32 / PCM16 / PCM24 / PCM32 -> Float64/32)"]
-    NORM["2. Channel Normalizer (1.0..7.1 -> 5.1)\n& Mode Switch (Direct / Stereo Upmix / Dual-Mono)"]
-    BP_CHK{"Bit-Perfect Mode Active?\n(Direct Studio Lock)"}
+    R_IN["Normalized 6-Ch Float Stream"] --> R_BP{"Bit-Perfect Mode\nor (in_rate == out_rate & !ASRC)?"}
+    R_BP -->|"Yes"| PASS["Zero-Modification Bypass\nRP2350 Uses Hardware PLL"]
+    R_BP -->|"No"| MODE_R{"Input Rate == Target Rate?"}
+    MODE_R -->|"Yes (Desktop ASRC)"| ASRC["32-Tap Blackman LUT (cutoff 0.48)\nPI Phase Trim from EP 0x83 Queue"]
+    MODE_R -->|"No (Rate Change)"| SINC["32..64-Tap Blackman Sinc LUT\n64 Polyphase Filters (Clamp <= 96 kHz)"]
+```
 
-    RESAMP_CHK{"Input Rate != Output Rate\nor Desktop Micro-ASRC Active?"}
-    RESAMP["3. RateResampler6Ch (64-Phase Blackman Sinc)\n32..64 Taps Polyphase LUT + Closed-Loop PI ASRC via EP 0x83"]
-    RESAMP_BP["Zero-Modification Bypass\n(Exact Sample Pass-Through)"]
+#### Sub-Flow B: Acoustic Biquad Filtering (`StudioSurroundShaper`) & `Soft Limiter tanh()`
 
-    SHAPER["4. StudioSurroundShaper (Butterworth Biquads + Haas)\nStereo/All-Stereo: LFE 24-110 Hz, SL/SR 120 Hz-6.5 kHz + 15 ms Delay\nDiscrete 5.1: LFE 24 Hz HPF + SL/SR 12 kHz Air Roll-Off"]
-    TOPO["5. ApplyOutputTopology Fold-Down\nMix Disabled Channels Cleanly into Active Targets (2.0..5.1)"]
-    GAIN_LIM["6. Per-Channel Gain/Mute/Solo Smoothing\n+ Soft Limiter tanh() (Threshold 0.85 -> Ceiling 0.9885)"]
-    DELAY["7. Spatial Time-Alignment (0..25 ms per Speaker)\n+ AV Lip-Sync Circular Delay (0..200 ms)"]
+```mermaid
+flowchart TD
+    S_IN["6-Channel Resampled Frame"] --> R_TYPE{"Routing Mode?"}
 
-    SIL_CHK{"Silent Signal Streak >= 600 ms?\n(All 6 Channels < Zero Threshold)"}
-    STANDBY["Silence Gate Standby:\nHalt USB TX -> RP2350 Blue Standby LED (g_silence_block)"]
-    ACTIVE["8. Hybrid ABR / Experiment Quantizer\n(24-bit Direct or VBV/EWMA/BBA/QPC Safeguard -> 24..16 bit + TPDF)"]
-    USBTX["9. Opsi B Lossless Encode + Batch <= 6 Subframes (3,584 B)\n-> 8-Slot Async OVERLAPPED WinUSB (EP 0x03 OUT)"]
+    R_TYPE -->|"Stereo Upmix / Dual-Mono"| UP_C["Center: Mono Sum"]
+    UP_C --> UP_LFE["LFE: 24 Hz HPF + 110 Hz LPF\n(Blocks Vocal Bleed)"]
+    UP_LFE --> UP_SUR["SL/SR: 120 Hz HPF + 6.5 kHz LPF\n+ 15 ms Haas Delay"]
 
-    WASAPI --> NORM --> BP_CHK
-    BP_CHK -->|"Yes"| RESAMP_BP --> SIL_CHK
-    BP_CHK -->|"No"| RESAMP_CHK
-    RESAMP_CHK -->|"Yes"| RESAMP --> SHAPER
-    RESAMP_CHK -->|"No"| RESAMP_BP --> SHAPER
-    SHAPER --> TOPO --> GAIN_LIM --> DELAY --> SIL_CHK
+    R_TYPE -->|"Discrete 5.1"| DIS_F["FL/FR/C: Direct Pass-Through"]
+    DIS_F --> DIS_LFE["LFE: 24 Hz Subsonic HPF"]
+    DIS_LFE --> DIS_SUR["SL/SR: 12 kHz Air Roll-Off LPF"]
 
-    SIL_CHK -->|"Yes"| STANDBY
-    SIL_CHK -->|"No"| ACTIVE --> USBTX
+    UP_SUR --> TOPO["ApplyOutputTopology\nFold-Down (2.0..5.1)"]
+    DIS_SUR --> TOPO
+    TOPO --> GAIN["Master / Trim Smoothing + Polarity"]
+    GAIN --> LIM{"|sample| > 0.85\n& Limiter ON?"}
+    LIM -->|"Yes"| TANH["Soft Clipping via tanh()\nCeiling Capped at 0.9885"]
+    LIM -->|"No"| LIN["Linear Pass-Through"]
+```
+
+#### Sub-Flow C: Delay Buffers, `Silence Gate (~600 ms)` & `Resume Grace (250 ms)`
+
+```mermaid
+stateDiagram-v2
+    [*] --> StandbySilence: App Start / No Audio
+
+    StandbySilence: Standby / USB TX Suspended\nRP2350 Blue LED (g_silence_block)
+    ResumeGrace: Wakeup Resume Grace (250 ms)\nSpatial/Lip-Sync Refill | ABR Emergency Muted
+    ActiveStreaming: Active Delayed Streaming\nTime-Alignment (0..25ms) + Lip-Sync (0..200ms)
+
+    StandbySilence --> ResumeGrace: Non-Zero Sample Detected
+    ResumeGrace --> ActiveStreaming: 250 ms Grace Window Elapsed
+    ActiveStreaming --> StandbySilence: Silent Streak >= 600 ms
 ```
 
 ### Stage-by-Stage Filter & DSP Breakdown
@@ -214,7 +226,7 @@ flowchart TD
 7. **Silence Gate (`~600 ms`) & Wakeup Resume Grace (`250 ms`):**
    * After ~`600 ms` of continuous zero-level samples, suspends USB packet transmission so the RP2350 shifts to `g_silence_block` (**Standby Blue LED**). Upon audio resumption or wake from Windows sleep (`250 ms` `in_resume_grace`), suppresses ABR emergency drops while buffers refill.
 8. **Hybrid ABR Guard & 8-Slot Async WinUSB Transport (`EP 0x03 OUT` + `EP 0x83 IN`):**
-   * Passes quantized 48-frame blocks through the **Opsi B Codec + Hybrid ABR** (see [Doc 02 §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode)) and dispatches batches up to **`6 subframes / 3,584 B`** over **`8` asynchronous `OVERLAPPED` WinUSB slots** with QPC TX stall monitoring.
+   * Passes quantized 48-frame blocks through the **Adaptive Multi-Stage Lossless Codec + Hybrid ABR** (see [Doc 02 §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode)) and dispatches batches up to **`6 subframes / 3,584 B`** over **`8` asynchronous `OVERLAPPED` WinUSB slots** with QPC TX stall monitoring.
 
 ---
 
@@ -253,7 +265,7 @@ For developers, the table below maps each stage of the topology to its concrete 
 
 | Pipeline Role | Source Files | Key Responsibilities & Functions |
 | :--- | :--- | :--- |
-| **Lossless Codec Algorithm** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Shared between PC and MCU** (compiled into both binaries).<br>• On PC (`ht306_lossless_encode_frame_shifted` & `..._flags`): Compresses 48 samples × 6 channels via **Opsi B** (Mid-Side, Silent Skip `0x7F`, 1-bit fine-shift `0..15`, `Order-4/1/2/0` predictors, and packed verbatim `32/24/16/12/10-bit`) with **CRC-8 over Header `[2..12]` + Payload**.<br>• On RP2350 (`ht306_lossless_decode_frame_ex`): Decompresses frames back into 32-bit MSB-aligned PCM (`0 bit error`) in `< 0.03 ms`. |
+| **Lossless Codec Algorithm** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Shared between PC and MCU** (compiled into both binaries).<br>• On PC (`ht306_lossless_encode_frame_shifted` & `..._flags`): Compresses 48 samples × 6 channels via **multi-stage lossless encoding** (Mid-Side, Silent Skip `0x7F`, 1-bit fine-shift `0..15`, `Order-4/1/2/0` predictors, and packed verbatim `32/24/16/12/10-bit`) with **CRC-8 over Header `[2..12]` + Payload**.<br>• On RP2350 (`ht306_lossless_decode_frame_ex`): Decompresses frames back into 32-bit MSB-aligned PCM (`0 bit error`) in `< 0.03 ms`. |
 | **USB Descriptors & TinyUSB Receiver** | [ht306_usb.h](../firmware/include/ht306_usb.h)<br>[tusb_config.h](../firmware/include/tusb_config.h)<br>[usb_descriptors.c](../firmware/src/usb_descriptors.c) | • Composite USB descriptor (`CDC ACM Serial` + `Vendor Bulk EP 0x03 OUT / EP 0x83 IN`) and **Microsoft OS 2.0** descriptors for automatic WinUSB binding on Windows 10/11 without Zadig.<br>• Uses `CFG_TUD_VENDOR_EPSIZE = 512U` IRQ transfer buffer (`64 B` wire descriptor `wMaxPacketSize`), streaming parser `min_pkt_len = 14U`, and `tud_vendor_tx_cb()` instant feedback ACK. |
 | **Dual-Core RP2350-Zero Orchestration** | [main.c](../firmware/src/main.c) | • **Core 0 (`main` & `ht306_core0_loop`):** Initializes `147.428571 MHz` exact clock, `USBCTRL_IRQ` highest priority, lock-free `g_packet_queue[64]`, `EP 0x83` feedback packets, and yields `[VU 5.1]` CDC TX when `tud_vendor_available() > 0`.<br>• **Core 1 (`ht306_core1_lossless_worker`):** Wakes via `__wfe()`, unpacks in SRAM (`copy_to_ram`), and pushes interleaved blocks to DMA. |
 | **Multi-Lane I2S Engine & Chained DMA** | [i2s_engine.h](../firmware/include/i2s_engine.h)<br>[i2s_engine.c](../firmware/src/i2s_engine.c)<br>[i2s_multi.pio](../firmware/src/i2s_multi.pio) | • SRAM 128-block SPSC ring buffer (`Prefill 64`, `Fast-Refill 16` after underrun), `ht306_i2s_build_fade_in_block()` Q16 48-frame wakeup ramp, `g_silence_block` fallback, and Hysteretic PLL vs Integer Clock Lock.<br>• Assembly program `i2s_multi.pio` (`PIO0_SM0`) drives `GP2` (`LRCK`), `GP3` (`BCK`), and `GP4`–`GP6` (`ADATA0`–`ADATA2`) synchronously to `IC602 (Pulsus PS9850)`. |

@@ -29,50 +29,30 @@ Diagram berikut memperlihatkan seluruh perjalanan suara dari atas ke bawah hingg
 
 ```mermaid
 flowchart TB
-    subgraph S1["1. JRiver Media Center (Pemutar Musik & Film)"]
-        direction TB
-        JR_FILE["File Sumber Audio / Video\nStereo 2.0 atau Surround 5.1\nFLAC, WAV, MKV, MP3, Hi-Res"]
-        JR_DSP["Mesin Hitung 64-Bit & DSP Studio\nAtur Equalizer, Volume, & Jarak Speaker\nPresisi super halus agar suara tidak pecah"]
-        JR_OUT["Keluaran WASAPI JRiver\nTarget: 'LG HT306 Home Theater'\nMendukung Mode Eksklusif atau Shared"]
-
-        JR_FILE --> JR_DSP --> JR_OUT
+    subgraph S1["1. JRiver Media Center"]
+        direction LR
+        JR_FILE["Sumber Audio\n(2.0 atau 5.1 PCM)"] --> JR_DSP["DSP Studio 64-Bit\n(EQ, Room, Vol)"] --> JR_OUT["Output WASAPI\n(Exclusive / Shared)"]
     end
 
-    subgraph S2["2. VB-Cable (Kartu Suara Virtual 'Dua Pintu')"]
-        direction TB
-        VBC_IN["Pintu Masuk / Pemutaran - Playback\nNama di Windows: 'LG HT306 Home Theater'\nBoleh dikunci Eksklusif oleh JRiver"]
-        VBC_PIPE["Driver Internal Windows - VB-Cable\nMenyalin aliran suara secara instan\ndari Pintu Masuk ke Pintu Keluar"]
-        VBC_OUT["Pintu Keluar / Rekaman - Recording\nNama di Windows: 'LG HT306 Loopback Stream'\nOtomatis diaktifkan oleh Aplikasi"]
-
-        VBC_IN -->|"Masuk ke Driver Virtual"| VBC_PIPE -->|"Muncul di Sisi Rekaman"| VBC_OUT
+    subgraph S2["2. Terowongan Virtual VB-Cable"]
+        direction LR
+        VBC_IN["Pintu Masuk (Playback)\n'LG HT306 Home Theater'"] --> VBC_PIPE["Cermin Driver WDM"] --> VBC_OUT["Pintu Keluar (Recording)\n'LG HT306 Loopback Stream'"]
     end
 
-    subgraph S3["3. Aplikasi Desktop HT306 (Kurir & Pengolah Suara)"]
-        direction TB
-        APP_POLICY["Penjaga Koneksi Windows\nOtomatis aktifkan 'LG HT306 Loopback Stream'\n& pindah default speaker saat RP2350 dicolok"]
-        APP_CAP["Mesin Penangkap Suara - Capture\nAmbil audio lewat Pintu Keluar VB-Cable\nAman tanpa bentrok dengan gembok Eksklusif JRiver"]
-        APP_DSP["Penyesuai Format, Kanal & Kecepatan\n1. Samakan jadi 6 Kanal 5.1\n2. Jaga Sample Rate aman 48 kHz atau 96 kHz\n3. Atur Volume, Limiter & Meter VU Layar"]
-        APP_PACK["Pengepak Data Lossless - Tanpa Mengurangi Kualitas\nKemas tiap 48 sampel + pengaman CRC-8\nUkuran mengecil agar lancar lewat kabel USB"]
-        APP_USB["Pengirim USB - WinUSB Bulk\nKirim paket lewat jalur Endpoint 0x03 OUT"]
-
-        APP_POLICY -.->|"Aktifkan & Unmute"| VBC_OUT
-        APP_CAP --> APP_DSP --> APP_PACK --> APP_USB
+    subgraph S3["3. Aplikasi Desktop HT306 (pc_stream_app)"]
+        direction LR
+        APP_POLICY["AudioPolicyManager\n(Penjaga Endpoint COM)"] -.->|"Aktifkan"| VBC_OUT
+        APP_CAP["Capture WASAPI"] --> APP_DSP["Rantai Filter DSP\n(Lihat §6.5)"] --> APP_PACK["Codec Adaptif + ABR\n(Lihat Dok. 02)"] --> APP_USB["WinUSB 8-Slot\n(EP 0x03 OUT)"]
     end
 
-    subgraph S4["4. Waveshare RP2350-Zero & Amplifier LG HT306"]
-        direction TB
-        RP_RX["Chip Inti 0 - Penerima USB\nMenangkap paket data USB & menyusun ulang\nMenyalakan lampu LED status di papan"]
-        RP_DEC["Chip Inti 1 - Pembuka Kemasan Audio\nMengembalikan data ke PCM 32-bit 6 Kanal utuh\nOtomatis ikut kecepatan 48 kHz atau 96 kHz"]
-        RP_I2S["Mesin I2S PIO0 & DMA Ping-Pong\nMengubah data menjadi detak sinyal digital fisik\nPin GP2..GP6: Clock & 3 Jalur Data Audio"]
-        LG_AMP["Mainboard LG HT306 - Mode AUX\nChip Pulsus PS9850 + Power Amp TAS5352\nEQ Bawaan & Remote LG tetap berfungsi penuh"]
-        SPK["6 Speaker Fisik Surround 5.1\nFront L/R, Center, Subwoofer LFE, Surround L/R"]
-
-        RP_RX --> RP_DEC --> RP_I2S --> LG_AMP --> SPK
+    subgraph S4["4. RP2350-Zero & Amplifier LG HT306"]
+        direction LR
+        RP_RX["Core 0: USB RX\n& Reassembler"] --> RP_DEC["Core 1: Dekoder\nSRAM"] --> RP_I2S["PIO0 4-Lane I2S\n& Chained DMA"] --> LG_AMP["IC602 PS9850\n+ TI TAS5352"] --> SPK["6 Speaker (5.1)"]
     end
 
-    JR_OUT ==>|"Suara Masuk\n(Boleh Mode Exclusive)"| VBC_IN
-    VBC_OUT ==>|"Suara Diambil Aplikasi\n(Tanpa Tabrakan Kunci)"| APP_CAP
-    APP_USB ==>|"Kabel USB Type-C\nData Lossless (Sync 0xA55A)"| RP_RX
+    JR_OUT ==>|"Aliran Audio"| VBC_IN
+    VBC_OUT ==>|"eCapture (Tanpa Bentrok)"| APP_CAP
+    APP_USB ==>|"USB Bulk (0xA55A)"| RP_RX
 ```
 
 ---
@@ -162,35 +142,67 @@ flowchart LR
 
 Sebelum audio meninggalkan Windows menuju USB bridge RP2350, `pc_stream_app` menyalurkan setiap frame melewati rangkaian filter terurut di dalam fungsi `AudioCapture::EmitProcessedFrames6Ch()`. Tiap filter menyelesaikan masalah spesifik—mulai dari format kanal, sinkronisasi clock, batas frekuensi speaker, hingga kepadatan bandwidth USB—tanpa mengubah sinyal bersih ketika dinonaktifkan atau dilewati pada **Mode Bit-Perfect**:
 
+### Alur Utama Rantai DSP PC (`Ringkasan`)
+
+```mermaid
+flowchart LR
+    D1["1. Dekode WASAPI"] --> D2["2. Normalisasi 5.1"] --> BP{"Mode Bit-Perfect?"}
+    BP -->|"Tidak"| D3["3. RateResampler6Ch\n& Micro-ASRC"]
+    D3 --> D4["4. StudioSurroundShaper"]
+    D4 --> D5["5. Topology Fold-Down"]
+    D5 --> D6["6. Gain & Limiter"]
+    D6 --> D7["7. Delay & Lip-Sync"]
+    D7 --> D8["8. Silence Gate"]
+    BP -->|"Ya (Bypass 3..7)"| D8
+    D8 --> D9["9. Codec Adaptif + ABR"] --> D10["10. WinUSB EP 0x03"]
+```
+
+#### Pecahan A: Pemilihan Resampler & `Micro-ASRC` Loop Tertutup (`RateResampler6Ch`)
+
 ```mermaid
 flowchart TD
-    WASAPI["1. Penangkap WASAPI Event-Driven\n(Dekode Float32 / PCM16 / PCM24 / PCM32 -> Float)"]
-    NORM["2. Normalisasi Kanal (1.0..7.1 -> 5.1)\n& Mode (Direct 1:1 / Stereo Upmix / Dual-Mono)"]
-    BP_CHK{"Mode Bit-Perfect Aktif?\n(Direct Studio Lock)"}
+    R_IN["Aliran Float 6-Ch Ternormalisasi"] --> R_BP{"Mode Bit-Perfect\natau (Rate Sama & !ASRC)?"}
+    R_BP -->|"Ya"| PASS["Bypass Murni 0-Bit Error\nSinkronisasi Pakai PLL RP2350"]
+    R_BP -->|"Tidak"| MODE_R{"Rate Asal == Rate Target?"}
+    MODE_R -->|"Ya (ASRC Desktop)"| ASRC["Blackman LUT 32-Tap (cutoff 0,48)\nTrim Fase PI via Antrean EP 0x83"]
+    MODE_R -->|"Tidak (Konversi Rate)"| SINC["Blackman Sinc LUT 32..64-Tap\n64 Fase Polifase (Clamp <= 96 kHz)"]
+```
 
-    RESAMP_CHK{"Rate Asal != Rate Target\natau Micro-ASRC Desktop Aktif?"}
-    RESAMP["3. RateResampler6Ch (64-Phase Blackman Sinc)\nPolyphase LUT 32..64 Tap + Closed-Loop PI ASRC via EP 0x83"]
-    RESAMP_BP["Bypass Murni Tanpa Modifikasi\n(Pass-Through 0-Bit Error)"]
+#### Pecahan B: Filter Biquad Akustik (`StudioSurroundShaper`) & `Soft Limiter tanh()`
 
-    SHAPER["4. StudioSurroundShaper (Butterworth Biquads + Haas)\nStereo/All-Stereo: LFE 24-110 Hz, SL/SR 120 Hz-6,5 kHz + Delay 15 ms\nDiscrete 5.1: LFE HPF 24 Hz + SL/SR Air Roll-Off 12 kHz"]
-    TOPO["5. ApplyOutputTopology Fold-Down\nLipat Kanal Nonaktif Secara Presisi ke Target Aktif (2.0..5.1)"]
-    GAIN_LIM["6. Gain Smoothing / Mute / Solo / Fase\n+ Soft Limiter tanh() (Threshold 0,85 -> Plafon 0,9885)"]
-    DELAY["7. Spatial Time-Alignment (0..25 ms per Speaker)\n+ AV Lip-Sync Circular Delay (0..200 ms)"]
+```mermaid
+flowchart TD
+    S_IN["Frame 6-Kanal Pasca-Resampler"] --> R_TYPE{"Mode Routing Aktif?"}
 
-    SIL_CHK{"Sinyal Hening Beruntun >= 600 ms?\n(Semua 6 Kanal < Ambang Nol)"}
-    STANDBY["Silence Gate Standby:\nHentikan Kirim USB -> LED Biru RP2350 (g_silence_block)"]
-    ACTIVE["8. Kuantizer Hybrid ABR / Experiment\n(24-bit Langsung atau Pengaman VBV/EWMA/BBA/QPC -> 24..16 bit + TPDF)"]
-    USBTX["9. Encode Opsi B + Batch <= 6 Subframe (3.584 B)\n-> 8-Slot Async OVERLAPPED WinUSB (EP 0x03 OUT)"]
+    R_TYPE -->|"Stereo Upmix / Dual-Mono"| UP_C["Center: Jumlah Mono L+R"]
+    UP_C --> UP_LFE["LFE: HPF 24 Hz + LPF 110 Hz\n(Cegah Vokal Masuk Subwoofer)"]
+    UP_LFE --> UP_SUR["SL/SR: HPF 120 Hz + LPF 6,5 kHz\n+ Haas Delay 15 ms"]
 
-    WASAPI --> NORM --> BP_CHK
-    BP_CHK -->|"Ya"| RESAMP_BP --> SIL_CHK
-    BP_CHK -->|"Tidak"| RESAMP_CHK
-    RESAMP_CHK -->|"Ya"| RESAMP --> SHAPER
-    RESAMP_CHK -->|"Tidak"| RESAMP_BP --> SHAPER
-    SHAPER --> TOPO --> GAIN_LIM --> DELAY --> SIL_CHK
+    R_TYPE -->|"Discrete 5.1"| DIS_F["FL/FR/C: Pass-Through Murni"]
+    DIS_F --> DIS_LFE["LFE: HPF Subsonik 24 Hz"]
+    DIS_LFE --> DIS_SUR["SL/SR: LPF Lembut 12 kHz"]
 
-    SIL_CHK -->|"Ya"| STANDBY
-    SIL_CHK -->|"Tidak"| ACTIVE --> USBTX
+    UP_SUR --> TOPO["ApplyOutputTopology\nFold-Down Presisi (2.0..5.1)"]
+    DIS_SUR --> TOPO
+    TOPO --> GAIN["Smoothing Volume/Trim + Polaritas"]
+    GAIN --> LIM{"Amplitudo > 0,85\n& Limiter Aktif?"}
+    LIM -->|"Ya"| TANH["Pembatas Halus tanh()\nPlafon Maksimal 0,9885"]
+    LIM -->|"Tidak"| LIN["Pass-Through Linear"]
+```
+
+#### Pecahan C: Buffer Tunda, `Silence Gate (~600 ms)` & `Resume Grace (250 ms)`
+
+```mermaid
+stateDiagram-v2
+    [*] --> StandbySilence: Aplikasi Mulai / Audio Mati
+
+    StandbySilence: Standby / Kirim USB Berhenti\nLED Biru RP2350 (g_silence_block)
+    ResumeGrace: Masa Jeda Bangun (250 ms)\nIsi Ulang Delay | Darurat ABR Ditahan
+    ActiveStreaming: Streaming Aktif dengan Delay\nTime-Alignment (0..25ms) + Lip-Sync (0..200ms)
+
+    StandbySilence --> ResumeGrace: Sinyal Non-Nol Terdeteksi
+    ResumeGrace --> ActiveStreaming: Lewat Masa Jeda 250 ms
+    ActiveStreaming --> StandbySilence: Hening Beruntun >= 600 ms
 ```
 
 ### Penjelasan Per Bagian Rantai Filter PC (Jelas & Teknis)
@@ -213,7 +225,7 @@ flowchart TD
 7. **Silence Gate (`~600 ms`) & Masa Jeda Bangun (`250 ms`):**
    * Jika semua 6 kanal hening total selama `~600 ms`, pengiriman paket USB dihentikan sementara agar RP2350 masuk mode hemat hening (`g_silence_block`, **LED Biru Standby**). Ketika audio mulai berbunyi lagi atau baru bangun dari mode tidur Windows (`250 ms` `in_resume_grace`), pemicu darurat ABR ditahan sesaat selagi antrean terisi kembali.
 8. **Pengaman Hybrid ABR & Pengiriman 8-Slot Async WinUSB:**
-   * Blok 48 sampel yang telah diproses dikirim melalui **Codec Opsi B + Hybrid ABR** (lihat rincian alur di [Dokumen 02 §2.5](./02_Lossless_96kHz_Codec_Specification.id.md#25-alur-filter-pengaman-bandwidth-lossless-adaptiveusbbudgetcontroller-hybrid-abr--mode-experiment)) lalu dibundel hingga **`6 subframe / 3.584 B`** per transaksi melalui **`8` slot asinkron `OVERLAPPED` WinUSB** pada Endpoint `0x03 OUT`.
+   * Blok 48 sampel yang telah diproses dikirim melalui **Codec Lossless Adaptif Multi-Tahap + Hybrid ABR** (lihat rincian alur di [Dokumen 02 §2.5](./02_Lossless_96kHz_Codec_Specification.id.md#25-alur-filter-pengaman-bandwidth-lossless-adaptiveusbbudgetcontroller-hybrid-abr--mode-experiment)) lalu dibundel hingga **`6 subframe / 3.584 B`** per transaksi melalui **`8` slot asinkron `OVERLAPPED` WinUSB** pada Endpoint `0x03 OUT`.
 
 ---
 
@@ -252,7 +264,7 @@ Bagian ini mencatat file-file kode sumber aktual di dalam repositori beserta tan
 
 | Tahapan pada Topologi | File yang Bertugas | Fungsi / Tugas Utama di Dalam Kode |
 | :--- | :--- | :--- |
-| **Algoritma Kompresi & Dekompresi Lossless** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Dipakai oleh PC & RP2350 secara bersamaan** (lihat `CMakeLists.txt`).<br>• Di PC (`ht306_lossless_encode_frame_shifted` & `..._flags`): Mengemas 48 sampel × 6 kanal dengan *Opsi B* (Mid-Side, lewati kanal hening `0x7F`, *fine-shift* 1-bit `0..15`, prediksi `Order-4/1/2/0`, serta *packed verbatim* `32/24/16/12/10-bit`) dan checksum **CRC-8 Header `[2..12]` + Payload**.<br>• Di RP2350 (`ht306_lossless_decode_frame_ex`): Membuka kompresi kembali ke PCM 32-bit *MSB-aligned* `0 bit error` dalam `< 0,03 ms`. |
+| **Algoritma Kompresi & Dekompresi Lossless** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Dipakai oleh PC & RP2350 secara bersamaan** (lihat `CMakeLists.txt`).<br>• Di PC (`ht306_lossless_encode_frame_shifted` & `..._flags`): Mengemas 48 sampel × 6 kanal dengan **pipeline adaptif multi-tahap** (Mid-Side, lewati kanal hening `0x7F`, *fine-shift* 1-bit `0..15`, prediksi `Order-4/1/2/0`, serta *packed verbatim* `32/24/16/12/10-bit`) dan checksum **CRC-8 Header `[2..12]` + Payload**.<br>• Di RP2350 (`ht306_lossless_decode_frame_ex`): Membuka kompresi kembali ke PCM 32-bit *MSB-aligned* `0 bit error` dalam `< 0,03 ms`. |
 | **Penerima USB & Descriptor Windows** | [ht306_usb.h](../firmware/include/ht306_usb.h)<br>[tusb_config.h](../firmware/include/tusb_config.h)<br>[usb_descriptors.c](../firmware/src/usb_descriptors.c) | • Mendeklarasikan USB Composite (`CDC ACM` + `Vendor WinUSB EP 0x03 OUT / EP 0x83 IN`) beserta **Microsoft OS 2.0** untuk pemasangan `winusb.sys` otomatis tanpa Zadig.<br>• Menggunakan `CFG_TUD_VENDOR_EPSIZE = 512U` internal RX (`wMaxPacketSize = 64 B` di kabel), `ht306_usb_process_vendor_stream()` (`min_pkt_len = 14U`), dan ACK instan `tud_vendor_tx_cb()`. |
 | **Orkestrasi Dual-Core RP2350-Zero** | [main.c](../firmware/src/main.c) | • **Core 0 (`main` & `ht306_core0_loop`):** Menjalankan clock Exact `147,428571 MHz`, `USBCTRL_IRQ` prioritas tertinggi, antrean *lock-free* `g_packet_queue[64]`, umpan balik `EP 0x83`, serta menunda `[VU 5.1]` bila trafik USB masuk aktif (`tud_vendor_available() > 0`).<br>• **Core 1 (`ht306_core1_lossless_worker`):** Bangun instan via `__wfe()`, membongkar paket di SRAM (`copy_to_ram`), dan mendorong blok terinterleave ke DMA. |
 | **Mesin DMA, Fast-Refill & I2S PIO0** | [i2s_engine.h](../firmware/include/i2s_engine.h)<br>[i2s_engine.c](../firmware/src/i2s_engine.c)<br>[i2s_multi.pio](../firmware/src/i2s_multi.pio) | • *Ring buffer* SRAM `128` blok (`Prefill 64`, `Fast-Refill 16` pasca-underrun), `ht306_i2s_build_fade_in_block()` (ramp Q16 48-sampel), pengaman `g_silence_block`, dan pemilih otomatis *Hysteretic PLL* vs *Integer Clock Lock*.<br>• Program assembly `i2s_multi.pio` (`PIO0_SM0`) mengeluarkan `GP2` (`LRCK`), `GP3` (`BCK`), dan `GP4`–`GP6` (`ADATA0`–`ADATA2`) ke `IC602 (Pulsus PS9850)`. |

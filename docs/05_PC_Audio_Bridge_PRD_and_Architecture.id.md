@@ -26,45 +26,35 @@ Implementasi native USB Audio Class 2.0 (UAC2) pada USB Full-Speed (12 Mbps) men
 
 ```mermaid
 flowchart TD
-    subgraph WIN["Sub-sistem Audio Host Windows 10/11"]
-        APP["Seluruh Aplikasi Windows\n(YouTube, Spotify, Games, VLC, JRiver)"]
-        VOL["Kontrol Audio Windows\n(Slider Volume Taskbar & Tombol Media Keyboard)"]
-        VDEV["Default Playback Device / Virtual Sink\n('LG HT306 Home Theater' via VB-Cable / WASAPI)"]
-        APP --> VOL --> VDEV
+    subgraph WIN["1. Sub-sistem Audio Windows"]
+        APP["Aplikasi Pemutar\n(JRiver / Game / Browser)"] --> VOL["Mixer Volume Windows"] --> VDEV["Virtual Sink (VB-Cable)\n'LG HT306 Home Theater'"]
     end
 
-    subgraph BRIDGE["Aplikasi HT306 PC Audio Bridge (Native C++17 User Space — pc_stream_app)"]
-        CAP["Penangkap WASAPI Real-Time + Rantai Filter DSP\n(48k/96k Sinc+ASRC, StudioSurroundShaper, Limiter,\nTime-Alignment 0..25ms, Lip-Sync 0..200ms, Topology)"]
-        ENC["Encoder Lossless Opsi B & Hybrid ABR\n(Mid-Side, Skip 0x7F, Fine-Shift 1-bit, Verbatim 32..10b\nVBV 960 KB/s + EWMA + BBA + QPC | Mode Experiment)"]
-        USB_TX["Transmitter WinUSB Async Bulk (8-Slot OVERLAPPED)\n(Batch <= 6 Subframe / 3.584 B, EP 0x03 OUT + EP 0x83 IN)"]
-        MON["Klien Diagnostik Serial & Umpan Balik\n(Port CDC ACM + Sensor Stall QPC & Telemetri Ring)"]
-        UI["Konsol Swiss Hallmark WebView2 (6 Tab + Stage 3D)\n(%APPDATA%\\HT306Bridge\\config.json + System Tray)"]
+    subgraph BRIDGE["2. HT306 PC Audio Bridge (pc_stream_app)"]
+        CAP["Penangkap WASAPI & Rantai DSP\n(Detail di Dokumen 06 §6.5)"]
+        ENC["Encoder Adaptif & Hybrid ABR\n(Detail di Dokumen 02 §2.3 & §2.5)"]
+        USB_TX["8-Slot Async WinUSB TX\n(EP 0x03 OUT / EP 0x83 IN)"]
+        MON["Klien Diagnostik Serial & Feedback"]
+        UI["Konsol Swiss Hallmark WebView2\n(6 Tab + config.json)"]
 
-        VDEV -->|"Audio Stream"| CAP
-        CAP -->|"Frame PCM 24-bit"| ENC
-        ENC -->|"Paket Lossless (0xA55A)"| USB_TX
-        MON <-->|"Telemetri & Kontrol"| UI
+        VDEV --> CAP --> ENC --> USB_TX
+        MON <--> UI
     end
 
-    subgraph RP2350["Hardware USB Bridge Waveshare RP2350-Zero (SRAM copy_to_ram)"]
-        EP["WinUSB Bulk EP 0x03 OUT / EP 0x83 IN + CDC ACM"]
-        C0["Core 0: USBCTRL_IRQ (Buf RX 512B), Reassembler 14B & ACK EP 0x83"]
-        C1["Core 1: Dekoder Lossless Opsi B (< 0,03 ms di SRAM)"]
-        DMA["DMA Controller Ping-Pong (128 Blok, Fast-Refill 16, Fade-In Q16)"]
-        PIO["Mesin PIO0 4-Lane I2S (147,43 MHz Exact Integer Clock Lock)"]
+    subgraph RP2350["3. Waveshare RP2350-Zero (copy_to_ram)"]
+        EP["Endpoint USB Device\n(WinUSB + CDC ACM)"]
+        C0["Core 0: USB RX & Reassembler 14B"]
+        C1["Core 1: Dekoder Lossless SRAM"]
+        DMA["Chained Ping-Pong DMA\n(Detail di Dokumen 03 §3.4)"]
+        PIO["Master I2S 4-Lane PIO0\n(48 / 96 kHz Exact Lock)"]
 
-        USB_TX -->|"Kabel USB (WinUSB)"| EP
-        EP --> C0 --> C1 --> DMA --> PIO
-        C0 -.->|"Umpan Balik Antrean & Stats"| MON
+        USB_TX --> EP --> C0 --> C1 --> DMA --> PIO
+        C0 -.->|"EP 0x83 + Stats"| MON
     end
 
-    subgraph HT306["Hardware Mainboard LG HT306"]
-        PS["IC602: Pulsus PS9850 (69-Band EQ + ASRC 192kHz)"]
-        TAS["IC701/IC702: TI TAS5352 (330W RMS Class-D Power Stage)"]
-        SPK["6 Speaker: Front L/R, Surround L/R, Center, Subwoofer (5.1)"]
-
-        PIO -->|"BCK, LRCK, ADATA0/1/2/3"| PS
-        PS --> TAS --> SPK
+    subgraph HT306["4. Hardware LG HT306"]
+        PS["IC602: Pulsus PS9850"] --> TAS["IC701/702: TI TAS5352"] --> SPK["6 Speaker Fisik (5.1)"]
+        PIO -->|"BCK, LRCK, ADATA0..2"| PS
     end
 ```
 
@@ -86,9 +76,9 @@ flowchart TD
   - Mendeteksi pemasangan, pencabutan kabel USB, serta transisi Sleep/Wake Windows (`HandleSystemResume()` membatalkan & menguras antrean `OVERLAPPED` dengan aman).
   - Mengukur utang jeda penjadwalan driver host memakai `QueryPerformanceCounter` (`>= 10 ms` akumulatif / `>= 16 ms` tunggu tunggal, peluruhan `-3 ms`).
 
-### FR-03: Kompresi Lossless Opsi B & Kontrol Anggaran Hibrida (`AdaptiveUsbBudgetController`)
+### FR-03: Kompresi Lossless Adaptif Multi-Tahap & Kontrol Anggaran Hibrida (`AdaptiveUsbBudgetController`)
 * **Ukuran Frame:** 48 sampel per channel per sub-frame (`0,5 ms` pada 96 kHz, `1,0 ms` pada 48 kHz).
-* **Fitur Kompresi Opsi B:** Prediktor adaptif `Order-4/1/2/0`, lewati kanal hening `0x7F` (`0` bit), *Pairwise Mid-Side Stereo* (`FL/FR`, `SL/SR`), *1-bit Fine-Shift* (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), dan mode cadangan *Packed Verbatim* (`32b 1.166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
+* **Fitur Kompresi Multi-Tahap:** Prediktor adaptif `Order-4/1/2/0`, lewati kanal hening `0x7F` (`0` bit), *Pairwise Mid-Side Stereo* (`FL/FR`, `SL/SR`), *1-bit Fine-Shift* (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), dan mode cadangan *Packed Verbatim* (`32b 1.166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
 * **Jaminan Bandwidth Hibrida (`<= 960 KB/s`):** Memadukan **VBV Leaky-Bucket** (`960 KB/s`, turun 1-bit di `8.192 B` / 2-bit di `16.384 B`), **EWMA Lambat** (`> 1.040 KB/s`), **BBA RP2350** (`Q < 24` / `< 12` / `>= 42`), dan **QPC TX Stall**. Selama ruang bandwidth cukup, stream dikirim **24-bit penuh (*bit-exact*)**; saat beban berlebih menetap, presisi turun bertahap per **1-bit memakai TPDF dither** paling rendah sampai **lantai `16-bit`**, lalu pulih pasca stabil **`1.500 ms`** (`<= 950 / <= 915 KB/s`), disertai **`Mode Experiment` (`1..24 bit`)** di antarmuka UI.
 
 ### FR-04: Integritas Bit-Perfect, Rantai Filter DSP & Persistensi

@@ -81,31 +81,29 @@ flowchart LR
 Inside the LG HT306 mainboard, audio processing tasks are strictly partitioned between **two separate chips**:
 
 ```mermaid
-flowchart TD
-    subgraph MT["1. IC501: MediaTek MT1389MH (DVD Master & Upmixer)"]
-        AUX["Stereo AUX RCA Input (Unconnected)"] --> ADC["Stereo ADC"]
-        ADC --> PL2["DSP 2 to 5.1 Upmixer\n(Dolby Pro Logic II / Matrix)"]
-        PL2 --> OUT_MT["MT1389MH I2S Outputs\n(ADATA0, ADATA1, ADATA2)"]
-        EQ_CMD["EQ Curve & 6-Ch Unmute Commands\nover I2C Bus (SDA / SCL)"]
+flowchart LR
+    subgraph MT["1. IC501: MediaTek MT1389MH"]
+        direction TB
+        AUX["RCA AUX In"] --> ADC["Stereo ADC"] --> PL2["2-to-5.1 PLII DSP"] --> OUT_MT["I2S Out (Discarded)"]
+        EQ_CMD["I2C Bus (SDA / SCL)"]
     end
 
-    subgraph CUT["5 SMD Series Resistors (LIFTED / DISCONNECTED)"]
-        OUT_MT -.-x|"TERMINATES HERE!\n(Fake Upmix Discarded)"| X["❌"]
+    subgraph CUT["Lifted 5x SMD Pads"]
+        X["Open Circuit\n(No Contention)"]
     end
 
-    subgraph PICO["Waveshare RP2350-Zero (PC JRiver)"]
-        USB_IN["Pure 5.1 96kHz/24-bit\nfrom JRiver Media Center"]
+    subgraph PICO["Waveshare RP2350-Zero"]
+        USB_IN["Discrete 5.1 I2S Stream\n(48 / 96 kHz PC Audio)"]
     end
 
-    subgraph PS["2. IC602: Pulsus PS9850 (PWM Processor & 6-Ch EQ)"]
-        IN_PS["I2S Inputs (SDATA0, SDATA1, SDATA2)\n1-to-1 Discrete Channel Mapping"]
-        BIQUAD["69-Band Hardware Biquad EQ\n(Bass Blast, Natural, Pop, Volume)"]
-        PWM["6-Channel PWM Output ➔ 5.1 Speakers"]
-        IN_PS --> BIQUAD --> PWM
+    subgraph PS["2. IC602: Pulsus PS9850"]
+        direction TB
+        IN_PS["I2S In (SDATA0..2)"] --> BIQUAD["69-Band Biquad EQ"] --> PWM["6-Ch PWM Out -> 5.1"]
     end
 
-    USB_IN ==>|"Direct 6-Channel In"| IN_PS
-    EQ_CMD ==>|"Controls Curves & Master Volume Only"| BIQUAD
+    OUT_MT -.-x|"Physical Cut"| CUT
+    USB_IN ==>|"Direct 6-Ch In"| IN_PS
+    EQ_CMD ==>|"EQ Curves & Vol Only"| BIQUAD
 ```
 
 1. **The *2 to 5.1 Upmixer (`Pro Logic II`)* Operates Exclusively in `MT1389MH` (`IC501`), Not in `PS9850` (`IC602`):**

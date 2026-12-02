@@ -51,7 +51,7 @@ This document records the foundational inspirations, architectural design ration
 | **Raspberry Pi Pico SDK** | v2.3.1 (BSD-3-Clause) | Core C/C++ firmware foundation, hardware abstraction layer (HAL), memory barriers, and dual-core synchronization primitives (`multicore_launch_core1`). |
 | **TinyUSB** | v0.18.0+ (MIT License) | Lightweight open-source USB device stack: Implements USB Composite Device (Vendor Bulk Pipe + CDC ACM Serial Monitor). |
 | **Microsoft OS 2.0 Descriptors** | Microsoft Standard | Embedded BOS & MS OS 2.0 platform registry descriptors enabling automatic Windows 10/11 PnP binding to `winusb.sys` without Zadig. |
-| **Custom Opsi B Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Real-time lossless compression: `Order-4/1/2/0` predictors + `0x7F` Silent Skip + Pairwise Mid-Side Stereo + `0..15` 1-bit Fine-Shift + Packed Verbatim (`32..10-bit`), paired with PC **Hybrid ABR** (`VBV 960 KB/s`, `EWMA`, `BBA`, `QPC TX Stall`) & `16-bit` safe floor. |
+| **Custom Adaptive Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Real-time lossless compression: `Order-4/1/2/0` predictors + `0x7F` Silent Skip + Pairwise Mid-Side Stereo + `0..15` 1-bit Fine-Shift + Packed Verbatim (`32..10-bit`), paired with PC **Hybrid ABR** (`VBV 960 KB/s`, `EWMA`, `BBA`, `QPC TX Stall`) & `16-bit` safe floor. |
 | **PIO Assembly (`i2s_multi.pio`)** | Custom Assembly (Pico PIO) | 32-bit micro-instruction assembler program driving 4-lane synchronous I2S clocked precisely on the falling edge of BCK (`64 × Fs`). |
 | **Chained Ping-Pong DMA** | RP2350 Hardware DMA | Dual DMA channels configured in ping-pong circular chaining with silence block protection and micro-drift clock tracking ($\pm 0.02\%$). |
 
