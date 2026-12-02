@@ -102,10 +102,15 @@ flowchart TB
 python tests/verify_end_to_end.py
 
 # 2. Compile Firmware menjadi ht306_rp2350_zero.uf2 (Membutuhkan Pico SDK v2.0+)
-cmake -B firmware/build -S firmware -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
-cmake --build firmware/build --config Release -j
+cmake -B firmware/build -S firmware -G Ninja -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
+cmake --build firmware/build -j
+
+# 3. Build Aplikasi Desktop PC (ht306_desktop_app.exe & test_audio_rate_dsp.exe, w64devkit/MSVC + Ninja)
+cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build pc_stream_app/build -j
 ```
 * **Cara Flash:** Tahan tombol **`BOOT`** pada `RP2350-Zero` saat mencolokkan USB Type-C ke PC, lalu salin file **`firmware/build/ht306_rp2350_zero.uf2`** ke drive **`RP2350`** yang muncul.
+* **Panduan Toolchain & `PATH` Lengkap:** Lihat **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)** untuk setup `PATH` Windows (`w64devkit` / `.pico-sdk`), unit test C/C++, dan pengaturan `VB-Cable` 96 kHz.
 
 ---
 
@@ -118,7 +123,7 @@ Seluruh penjelasan teknis mendalam telah dipisahkan ke dalam modul bilingual ter
 | 📄 **[01_Hardware_Architecture_and_Mod_Guide.id.md](docs/01_Hardware_Architecture_and_Mod_Guide.id.md)**<br>*(EN: [English Version](docs/01_Hardware_Architecture_and_Mod_Guide.md))* | Bedah chip mainboard LG HT306, anatomi **5 resistor seri SMD** (*no trace cutting*), serta alasan mengapa mode **`AUX`** & settingan **`2 to 5.1 (PLII)` / EQ Bawaan** tidak bentrok dengan sinyal 5.1 PC. |
 | 📄 **[02_Lossless_96kHz_Codec_Specification.id.md](docs/02_Lossless_96kHz_Codec_Specification.id.md)**<br>*(EN: [English Version](docs/02_Lossless_96kHz_Codec_Specification.md))* | Rumus matematis **Adaptive Order 0/1/2/4 Linear Predictor**, **Wasted-Bits Removal**, **ZigZag & Escaped Golomb-Rice**, dan rincian **Header Paket 14-Byte (`HT306_LosslessHeader_t`)**. |
 | 📄 **[03_PIO_4Lane_I2S_and_DualCore_DMA.id.md](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md)**<br>*(EN: [English Version](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md))* | Diagram sekuens timing **`i2s_multi.pio`** pada *falling edge* `BCK`, algoritma *4-Lane Nibble Bit-Interleaver*, dan arsitektur **Wait-Free SPSC Chained Ping-Pong DMA** di SRAM. |
-| 📄 **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)**<br>*(EN: [English Version](docs/04_Build_Flash_and_JRiver_Setup.md))* | Panduan lengkap kompilasi `.uf2`, cara *flash* ke `Waveshare RP2350-Zero`, hasil benchmark pengujian, dan pengaturan **JRiver Media Center (`DSP Studio`)**. |
+| 📄 **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)**<br>*(EN: [English Version](docs/04_Build_Flash_and_JRiver_Setup.md))* | Panduan lengkap kompilasi **firmware (`.uf2`)** dan **aplikasi desktop PC (`ht306_desktop_app.exe`)**, cara *flash* ke `Waveshare RP2350-Zero`, unit test, serta pengaturan **JRiver Media Center (`DSP Studio`)**. |
 | 📄 **[05_PC_Audio_Bridge_PRD_and_Architecture.id.md](docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md)**<br>*(EN: [English Version](docs/05_PC_Audio_Bridge_PRD_and_Architecture.md))* | Dokumen Kebutuhan Produk (PRD) dan spesifikasi teknis arsitektur **Aplikasi Perantara Audio PC (HT306 Audio Bridge)** pada Windows 10/11. |
 | 📄 **[06_JRiver_Audio_Data_Topology.id.md](docs/06_JRiver_Audio_Data_Topology.id.md)**<br>*(EN: [English Version](docs/06_JRiver_Audio_Data_Topology.md))* | Topologi alur data audio khusus **JRiver Media Center**, sistem dual-endpoint VB-Cable, pencegahan bentrok WASAPI Exclusive, dan pemetaan file kode sumber. |
 | 📄 **[07_Complete_Architecture_and_Topology.id.md](docs/07_Complete_Architecture_and_Topology.id.md)**<br>*(EN: [English Version](docs/07_Complete_Architecture_and_Topology.md))* | Arsitektur utuh sistem hardware & software, proteksi kelistrikan **Anti-Backpowering**, *state machine* urutan daya aman, serta pemetaan skematik PCB resmi. |

@@ -102,10 +102,15 @@ flowchart TB
 python tests/verify_end_to_end.py
 
 # 2. Compile Firmware into ht306_rp2350_zero.uf2 (Requires Pico SDK v2.0+)
-cmake -B firmware/build -S firmware -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
-cmake --build firmware/build --config Release -j
+cmake -B firmware/build -S firmware -G Ninja -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
+cmake --build firmware/build -j
+
+# 3. Build PC Desktop Companion App (ht306_desktop_app.exe & test_audio_rate_dsp.exe, w64devkit/MSVC + Ninja)
+cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build pc_stream_app/build -j
 ```
 * **Flashing Guide:** Hold the **`BOOT`** button on the `RP2350-Zero` while plugging the USB Type-C cable into your PC, then copy **`firmware/build/ht306_rp2350_zero.uf2`** into the mounted **`RP2350`** volume.
+* **Full Toolchain & `PATH` Setup:** See **[04_Build_Flash_and_JRiver_Setup.md](docs/04_Build_Flash_and_JRiver_Setup.md)** for Windows `PATH` (`w64devkit` / `.pico-sdk`), host C/C++ unit tests, and `VB-Cable` 96 kHz setup.
 
 ---
 
@@ -118,7 +123,7 @@ Deep technical documentation has been organized into dedicated bilingual modules
 | 📄 **[01_Hardware_Architecture_and_Mod_Guide.md](docs/01_Hardware_Architecture_and_Mod_Guide.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/01_Hardware_Architecture_and_Mod_Guide.id.md))* | Detailed breakdown of LG HT306 ICs, anatomy of the **5 SMD series damping resistors** (*no trace cutting*), and why **`AUX` mode & `2 to 5.1 (PLII)` / Stock EQ** will never interfere with PC 5.1 audio. |
 | 📄 **[02_Lossless_96kHz_Codec_Specification.md](docs/02_Lossless_96kHz_Codec_Specification.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/02_Lossless_96kHz_Codec_Specification.id.md))* | Mathematical equations for **Adaptive Order 0/1/2/4 Predictor**, **Wasted-Bits Removal**, **ZigZag & Escaped Golomb-Rice**, and detailed specification of the **14-Byte Packet Header (`HT306_LosslessHeader_t`)**. |
 | 📄 **[03_PIO_4Lane_I2S_and_DualCore_DMA.md](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md))* | Precision clock timing diagrams for **`i2s_multi.pio`** on *falling edge* `BCK`, the *4-Lane Nibble Bit-Interleaver*, and the **Wait-Free SPSC Chained Ping-Pong DMA** engine in SRAM. |
-| 📄 **[04_Build_Flash_and_JRiver_Setup.md](docs/04_Build_Flash_and_JRiver_Setup.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/04_Build_Flash_and_JRiver_Setup.id.md))* | Step-by-step firmware build guide, `.uf2` flashing, benchmark test outputs, and **JRiver Media Center (`DSP Studio`)** configuration. |
+| 📄 **[04_Build_Flash_and_JRiver_Setup.md](docs/04_Build_Flash_and_JRiver_Setup.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/04_Build_Flash_and_JRiver_Setup.id.md))* | Step-by-step **firmware (`.uf2`)** and **PC desktop app (`ht306_desktop_app.exe`)** build guides, `.uf2` flashing, host test suites, and **JRiver Media Center (`DSP Studio`)** configuration. |
 | 📄 **[05_PC_Audio_Bridge_PRD_and_Architecture.md](docs/05_PC_Audio_Bridge_PRD_and_Architecture.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md))* | Product Requirements Document (PRD) and technical architecture for the **HT306 PC Audio Bridge Companion Application** on Windows 10/11. |
 | 📄 **[06_JRiver_Audio_Data_Topology.md](docs/06_JRiver_Audio_Data_Topology.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/06_JRiver_Audio_Data_Topology.id.md))* | Comprehensive audio data pipeline for **JRiver Media Center**, dual-endpoint VB-Cable routing, WASAPI Exclusive collision prevention, and source code mapping. |
 | 📄 **[07_Complete_Architecture_and_Topology.md](docs/07_Complete_Architecture_and_Topology.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/07_Complete_Architecture_and_Topology.id.md))* | Full end-to-end hardware and software architecture, **Anti-Backpowering** electrical protection, power sequencing state machine, and official schematic mapping. |

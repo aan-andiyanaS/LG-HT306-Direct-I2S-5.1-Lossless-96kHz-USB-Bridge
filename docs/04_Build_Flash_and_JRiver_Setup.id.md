@@ -1,10 +1,10 @@
-# 4. Panduan Kompilasi Firmware (`.uf2`), Flashing `RP2350-Zero`, Pengujian, & Setup JRiver
+# 4. Panduan Build Firmware (`.uf2`), Build Aplikasi Desktop PC (`.exe`), Flashing `RP2350-Zero`, Pengujian, & Setup JRiver
 
 🌐 **Bahasa:** [English](./04_Build_Flash_and_JRiver_Setup.md) | **Bahasa Indonesia**
 
 [⬅️ Kembali ke README Utama](../README.id.md)
 
-Dokumen ini berisi panduan langkah demi langkah untuk mengompilasi firmware, memasukkannya ke papan **`Waveshare RP2350-Zero`**, menjalankan suite verifikasi, serta mengonfigurasi **JRiver Media Center (`DSP Studio`)**.
+Dokumen ini berisi panduan langkah demi langkah untuk mengompilasi firmware **`Waveshare RP2350-Zero`** (`.uf2`), mem-*flash* papan, membangun **Aplikasi Desktop Companion PC (`ht306_desktop_app.exe`)**, menjalankan seluruh suite verifikasi, serta mengonfigurasi **JRiver Media Center (`DSP Studio`)**.
 
 ---
 
@@ -12,18 +12,19 @@ Dokumen ini berisi panduan langkah demi langkah untuk mengompilasi firmware, mem
 
 ### Prasyarat
 * **Raspberry Pi Pico SDK** versi **`2.0.0`** atau lebih baru (mendukung arsitektur `RP2350` / `pico2`).
-* **CMake** `>= 3.20`, **Ninja**, dan toolchain **ARM GNU (`arm-none-eabi-gcc`)** — dapat diinstal otomatis menggunakan ekstensi resmi **Raspberry Pi Pico** di Visual Studio Code.
+* **CMake** `>= 3.20`, **Ninja**, dan toolchain **ARM GNU (`arm-none-eabi-gcc`)** — dapat diinstal otomatis menggunakan ekstensi resmi **Raspberry Pi Pico** di Visual Studio Code (biasanya tersimpan di `%USERPROFILE%\.pico-sdk\`).
 
-### Perintah Kompilasi
+### Perintah Kompilasi (PowerShell)
 ```powershell
-# 1. Masuk ke direktori firmware
-cd firmware
+# (Opsional jika toolchain Pico SDK belum masuk PATH sistem Windows)
+$env:PICO_SDK_PATH = "$env:USERPROFILE\.pico-sdk\sdk\2.3.1"
+$env:PATH = "$env:USERPROFILE\.pico-sdk\cmake\v4.3.4\bin;$env:USERPROFILE\.pico-sdk\ninja\v1.13.2;$env:USERPROFILE\.pico-sdk\toolchain\15_2_Rel1\bin;$env:PATH"
 
-# 2. Buat direktori build & jalankan CMake untuk target pico2 (RP2350-Zero)
-cmake -B build -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
+# 1. Buat direktori build & jalankan CMake untuk target pico2 (RP2350-Zero)
+cmake -B firmware/build -S firmware -G Ninja -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
 
-# 3. Compile menjadi file ht306_rp2350_zero.uf2
-cmake --build build --config Release -j
+# 2. Compile menjadi file firmware/build/ht306_rp2350_zero.uf2
+cmake --build firmware/build -j
 ```
 
 ---
@@ -32,21 +33,61 @@ cmake --build build --config Release -j
 
 1. Tekan dan tahan tombol **`BOOT`** kecil pada papan `Waveshare RP2350-Zero`.
 2. Hubungkan kabel USB Type-C ke PC, lalu lepaskan tombol **`BOOT`**.
+   > 💡 **Tip:** Jika firmware HT306 sudah terpasang sebelumnya, Anda juga bisa masuk mode BOOTSEL tanpa mencabut kabel melalui tombol **BOOTSEL** di aplikasi desktop atau mengirim baris perintah `HT306_BOOTSEL` lewat port Serial CDC (`COMx`).
 3. Drive baru bernama **`RP2350`** akan muncul di Windows Explorer.
 4. Salin (*Drag & Drop*) file **`firmware/build/ht306_rp2350_zero.uf2`** ke dalam drive **`RP2350`**.
 5. Papan akan melakukan *reboot* otomatis dan langsung terdeteksi di Windows sebagai **`LG HT306 5.1 Surround Direct-I2S (RP2350-Zero)`** (`VID: 0x2E8A`, `PID: 0x4306`).
 
 ---
 
-## 4.3. Menjalankan Verifikasi & Benchmark End-to-End
+## 4.3. Kompilasi Aplikasi Desktop PC (`pc_stream_app/` → `ht306_desktop_app.exe`)
 
-Seluruh algoritma (mulai dari *Single-Pass FLAC Order-4 + Escaped Golomb-Rice Codec*, *4-Lane PIO Bit-Interleaver*, *Falling-Edge Clock Timing*, hingga *64-Byte USB Bulk Stream Reassembler*) dapat diverifikasi langsung menggunakan Python:
+### Prasyarat
+* **Windows 10 / 11 (64-bit)** dengan **Microsoft Edge WebView2 Runtime** (sudah terpasang bawaan di Windows 11).
+* **w64devkit** (MinGW-w64 GCC, misal di `%USERPROFILE%\.w64devkit\w64devkit\bin`) atau **MSVC / Visual Studio Build Tools**.
+* **CMake** `>= 3.20` dan **Ninja**.
+* **Python 3** (dipanggil otomatis oleh target CMake `bundle_ui` untuk menggabungkan modul UI menjadi `pc_stream_app/ui/index.html`).
+
+### Perintah Kompilasi (PowerShell + w64devkit + Ninja)
+```powershell
+# 1. Pastikan w64devkit, CMake, dan Ninja ada di PATH
+$env:PATH = "$env:USERPROFILE\.w64devkit\w64devkit\bin;$env:USERPROFILE\.pico-sdk\cmake\v4.3.4\bin;$env:USERPROFILE\.pico-sdk\ninja\v1.13.2;$env:PATH"
+
+# 2. Konfigurasi CMake (cukup sekali saat awal atau setelah mengubah CMakeLists.txt)
+cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+# 3. Build aplikasi desktop (otomatis menjalankan bundle_ui.py) & unit test DSP
+cmake --build pc_stream_app/build -j
+```
+
+### Hasil Build & Catatan Penting
+* **Executable utama:** `pc_stream_app/build/ht306_desktop_app.exe` (beserta salinan `pc_stream_app/build/ui/index.html`).
+* **Unit test host C++:** `pc_stream_app/build/test_audio_rate_dsp.exe`.
+* **Tutup aplikasi sebelum rebuild:** Pastikan `ht306_desktop_app.exe` tidak sedang berjalan saat kompilasi ulang, karena Windows mengunci file `.exe` aktif dan linker akan gagal dengan `Permission denied`.
+* **Pengaturan VB-Cable untuk 96 kHz 5.1:** Buka **`VBCABLE_ControlPanel.exe`** (*Run as Administrator*) → set **`Options → Internal Sampling Rate = 96000 Hz`** dan **`Latency → Set Max Latency = 16384 smp`**, lalu restart Windows / service `Windows Audio` agar tidak terjadi *pull loss* internal pada 6 kanal 96 kHz.
+
+---
+
+## 4.4. Menjalankan Pengujian & Verifikasi Otomatis
 
 ```powershell
+# 1. Unit test DSP, Resampler, Codec & ABR Controller (16 suite C++)
+.\pc_stream_app\build\test_audio_rate_dsp.exe
+
+# 2. Unit test Codec Lossless, I2S Engine & USB Reassembler di host (14 suite C)
+$env:PATH = "$env:USERPROFILE\.w64devkit\w64devkit\bin;$env:PATH"
+if (-not (Test-Path "scratch")) { New-Item -ItemType Directory -Path "scratch" | Out-Null }
+gcc -O2 -Wall -Wextra -Ifirmware/include firmware/src/lossless_codec.c firmware/src/i2s_engine.c firmware/src/usb_descriptors.c firmware/tests/test_lossless_codec.c -o scratch/test_lossless_codec.exe
+.\scratch\test_lossless_codec.exe
+
+# 3. Audit integritas bundle UI modular (index.html)
+python pc_stream_app/tools/bundle_ui.py --inline-scripts --verify
+
+# 4. Verifikasi & benchmark End-to-End (Codec, PIO 4-Lane, & USB 64-Byte Reassembler)
 python tests/verify_end_to_end.py
 ```
 
-### Output Verifikasi Standar
+### Output Verifikasi Standar (`verify_end_to_end.py`)
 ```text
 === [TEST 1A] Verifikasi Bit-Perfect Codec 96 kHz 24-bit 5.1 (RP2350-Zero) ===
   -> Bit-Exactness : LULUS 100% (0 bit error dari 115.200 sampel 24-bit)
@@ -78,7 +119,7 @@ python tests/verify_end_to_end.py
 
 ---
 
-## 4.4. Konfigurasi JRiver Media Center (`DSP Studio`)
+## 4.5. Konfigurasi JRiver Media Center (`DSP Studio`)
 
 Agar pemisahan kanal film (**Dolby Digital AC-3, TrueHD, Atmos, DTS-HD**) dan musik terpetakan secara presisi ke 6 speaker LG HT306:
 
