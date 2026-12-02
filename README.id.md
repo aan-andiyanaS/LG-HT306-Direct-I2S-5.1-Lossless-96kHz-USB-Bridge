@@ -10,7 +10,7 @@
 [![Tests: 100% Passing](https://img.shields.io/badge/Verification-100%25%20Bit--Exact-brightgreen.svg)](docs/04_Build_Flash_and_JRiver_Setup.id.md)
 
 > [!TIP]
-> **Integrasi Hardware Terverifikasi (`v1.0.0-ht306-integrated`):** Pengujian fisik langsung pada mainboard **LG HT306 (`EAX63554302`)** (`IC602 Pulsus PS9850`) telah berhasil dengan **seluruh 6 speaker diskrit (`FL, FR, C, LFE, SL, SR`) terkonfirmasi akurat 100%** melalui Direct-I2S (`48 kHz` / `96 kHz`), WinUSB *asynchronous* **8-slot**, codec adaptif **Opsi B + Hybrid ABR (`<= 960 KB/s`)**, dan *Hysteretic PLL / Integer Clock Lock*.
+> **Integrasi Hardware Terverifikasi (`v1.0.0-ht306-integrated`):** Pengujian fisik langsung pada mainboard **LG HT306 (`EAX63554302`)** (`IC602 Pulsus PS9850`) telah berhasil dengan **seluruh 6 speaker diskrit (`FL, FR, C, LFE, SL, SR`) terkonfirmasi akurat 100%** melalui Direct-I2S (`48 kHz` / `96 kHz`), WinUSB *asynchronous* **8-slot**, **Codec Lossless Adaptif Multi-Tahap + Hybrid ABR (`<= 960 KB/s`)**, dan *Hysteretic PLL / Integer Clock Lock*.
 
 **Jembatan Audio Digital Multichannel (*Direct-to-PWM Processor*) berbasis `Waveshare RP2350-Zero` untuk mengubah Home Theater DVD LG HT306 (`HT306SU` / `HT306SF` / `HT306PD`) menjadi sistem Surround 5.1/7.1 murni digital hingga `96 kHz / 24-bit Lossless` dari PC (JRiver Media Center) — sambil tetap mempertahankan 100% fitur Hardware EQ bawaan LG.**
 
@@ -41,31 +41,33 @@ Secara ringkas dan sederhana, gambaran besar seluruh alur data audio adalah:
 $$\text{Pemutar (JRiver / Windows)} \longrightarrow \text{VB-Cable (Kartu Suara Virtual)} \longrightarrow \text{Aplikasi Desktop HT306} \longrightarrow \text{RP2350-Zero} \longrightarrow \text{Amplifier LG HT306} \longrightarrow \text{6 Speaker}$$
 
 ```mermaid
-flowchart TB
-    subgraph PC["1. Host PC (Windows 10 / 11)"]
-        APP["Aplikasi Pemutar<br/>(JRiver / YouTube / Spotify / Film)"]
-        VBC["Kartu Suara Virtual (VB-Cable)<br/>LG HT306 Home Theater<br/>(Dua Pintu: Playback & Loopback)"]
-        HOST["Aplikasi Desktop HT306 (ht306_desktop_app)<br/>WASAPI Capture + Resampler &le; 96 kHz<br/>+ Encoder Lossless Delta-Rice + WinUSB"]
-        APP ==>|"Aliran Audio"| VBC
-        VBC ==>|"Loopback Capture"| HOST
+flowchart LR
+    subgraph PC["1. Host PC (Windows 10/11)"]
+        direction TB
+        APP["Aplikasi Pemutar\n(JRiver / Audio Desktop)"]
+        VBC["Kartu Suara Virtual\n(VB-Cable 5.1 Sink)"]
+        HOST["Aplikasi Desktop HT306\n(DSP + Codec Adaptif + ABR)"]
+        APP --> VBC --> HOST
     end
 
-    subgraph MCU["2. Waveshare RP2350-Zero (USB Bridge)"]
-        C0["Core 0: Penerima TinyUSB<br/>WinUSB Bulk (EP 0x03 OUT)<br/>Ring Buffer + Rekonstruksi Paket"]
-        C1["Core 1: Dekoder Lossless<br/>Buka ke PCM 32-bit (&lt; 0.03 ms)"]
-        PIO["DMA Ping-Pong + Mesin PIO0<br/>Pembangkit I2S Master Multi-Lane<br/>(BCK, LRCK, ADATA0..2)"]
+    subgraph MCU["2. Waveshare RP2350-Zero"]
+        direction TB
+        C0["Core 0: Penerima TinyUSB\n(WinUSB + Feedback EP 0x83)"]
+        C1["Core 1: Dekoder Lossless\n(Dekode SRAM Statis)"]
+        PIO["DMA Ping-Pong + PIO0\n(I2S Master 4-Lane)"]
         C0 --> C1 --> PIO
     end
 
-    subgraph HT306["3. LG HT306 Home Theater"]
-        PS["IC602: Pulsus PS9850<br/>(Prosesor PWM Digital + 69-Band EQ)"]
-        TAS["IC701/702: TI TAS5352<br/>(Power Stage Class-D 330W RMS)"]
-        SPK["6 Speaker Fisik (5.1 Surround)<br/>FL, FR, Center, Subwoofer, SL, SR"]
+    subgraph HT306["3. Mainboard LG HT306"]
+        direction TB
+        PS["IC602: Pulsus PS9850\n(Prosesor PWM + 69-Band EQ)"]
+        TAS["IC701/702: TI TAS5352\n(Amplifier Class-D 330W)"]
+        SPK["6 Speaker Fisik (5.1)\n(FL, FR, C, LFE, SL, SR)"]
         PS --> TAS --> SPK
     end
 
-    HOST ==>|"Kabel USB Type-C (WinUSB Bulk)"| C0
-    PIO ==>|"5x Resistor Damping 33 Ohm<br/>(GP2..GP6)"| PS
+    HOST ==>|"WinUSB Bulk (EP 0x03)"| C0
+    PIO ==>|"Resistor 33R (GP2..GP6)"| PS
 ```
 
 ### 4 Tahapan Utama Rantai Alur Audio:
@@ -121,7 +123,7 @@ Seluruh penjelasan teknis mendalam telah dipisahkan ke dalam modul bilingual ter
 | Dokumen | Isi Penjelasan Detail |
 | :--- | :--- |
 | 📄 **[01_Hardware_Architecture_and_Mod_Guide.id.md](docs/01_Hardware_Architecture_and_Mod_Guide.id.md)**<br>*(EN: [English Version](docs/01_Hardware_Architecture_and_Mod_Guide.md))* | Bedah chip mainboard LG HT306, anatomi **5 resistor seri SMD** (*no trace cutting*), serta alasan mengapa mode **`AUX`** & settingan **`2 to 5.1 (PLII)` / EQ Bawaan** tidak bentrok dengan sinyal 5.1 PC. |
-| 📄 **[02_Lossless_96kHz_Codec_Specification.id.md](docs/02_Lossless_96kHz_Codec_Specification.id.md)**<br>*(EN: [English Version](docs/02_Lossless_96kHz_Codec_Specification.md))* | **Codec Opsi B** (`Order 0/1/2/4`, Mid-Side, Skip Hening `0x7F`, *Fine-Shift* 1-bit `0..15`, *Packed Verbatim*) + **diagram Mermaid** alur kompresi & **Hybrid ABR (`VBV/EWMA/BBA/QPC`) + Mode Experiment**. |
+| 📄 **[02_Lossless_96kHz_Codec_Specification.id.md](docs/02_Lossless_96kHz_Codec_Specification.id.md)**<br>*(EN: [English Version](docs/02_Lossless_96kHz_Codec_Specification.md))* | **Codec Adaptif Multi-Tahap** (`Order 0/1/2/4`, Mid-Side, Skip Hening `0x7F`, *Fine-Shift* 1-bit `0..15`, *Packed Verbatim*) + **diagram Mermaid** alur kompresi & **Hybrid ABR (`VBV/EWMA/BBA/QPC`) + Mode Experiment**. |
 | 📄 **[03_PIO_4Lane_I2S_and_DualCore_DMA.id.md](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md)**<br>*(EN: [English Version](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md))* | Diagram timing **`i2s_multi.pio`**, DMA Ping-Pong `copy_to_ram` SRAM, **Fast-Refill (`16`) & Fade-In Q16**, serta **diagram Mermaid alur filter sinkronisasi hardware**. |
 | 📄 **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)**<br>*(EN: [English Version](docs/04_Build_Flash_and_JRiver_Setup.md))* | Panduan lengkap kompilasi **firmware (`.uf2`)** dan **aplikasi desktop PC (`ht306_desktop_app.exe`)**, cara *flash* ke `Waveshare RP2350-Zero`, unit test, serta pengaturan **JRiver Media Center (`DSP Studio`)**. |
 | 📄 **[05_PC_Audio_Bridge_PRD_and_Architecture.id.md](docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md)**<br>*(EN: [English Version](docs/05_PC_Audio_Bridge_PRD_and_Architecture.md))* | Dokumen Kebutuhan Produk (PRD) dan spesifikasi teknis arsitektur **Aplikasi Perantara Audio PC (`pc_stream_app`)** pada Windows 10/11. |

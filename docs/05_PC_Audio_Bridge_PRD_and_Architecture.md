@@ -26,45 +26,35 @@ Native USB Audio Class 2.0 (UAC2) over Full-Speed USB (12 Mbps) causes severe Wi
 
 ```mermaid
 flowchart TD
-    subgraph WIN["Windows 10/11 Host Audio Subsystem"]
-        APP["Any Windows Application\n(YouTube, Spotify, Games, VLC, JRiver)"]
-        VOL["Windows Audio Control\n(Taskbar Volume Slider & Media Keys)"]
-        VDEV["Default Playback Device / Virtual Sink\n('LG HT306 Home Theater' via VB-Cable / WASAPI)"]
-        APP --> VOL --> VDEV
+    subgraph WIN["1. Windows Audio Subsystem"]
+        APP["Playback Applications\n(JRiver / Games / Browser)"] --> VOL["Windows Volume Mixer"] --> VDEV["Virtual Sink (VB-Cable)\n'LG HT306 Home Theater'"]
     end
 
-    subgraph BRIDGE["HT306 PC Audio Bridge Application (Native C++17 User Space — pc_stream_app)"]
-        CAP["WASAPI Real-Time Capture + DSP Chain\n(48k/96k Sinc+ASRC, StudioSurroundShaper, Limiter,\nTime-Alignment 0..25ms, Lip-Sync 0..200ms, Topology)"]
-        ENC["Opsi B Lossless Encoder & Hybrid ABR\n(Mid-Side, 0x7F Skip, Fine-Shift 1-bit, Verbatim 32..10b\nVBV 960 KB/s + EWMA + BBA + QPC Guard | Experiment Mode)"]
-        USB_TX["WinUSB Async Bulk Transmitter (8-Slot OVERLAPPED)\n(Batch <= 6 Subframes / 3,584 B, EP 0x03 OUT + EP 0x83 IN)"]
-        MON["Serial Diagnostic & Feedback Client\n(COMx CDC ACM + QPC Stall & Ring Telemetry)"]
-        UI["Hallmark Swiss Console WebView2 (6 Tabs + 3D Stage)\n(%APPDATA%\\HT306Bridge\\config.json + System Tray)"]
+    subgraph BRIDGE["2. HT306 PC Audio Bridge (pc_stream_app)"]
+        CAP["WASAPI Capture & DSP Chain\n(Detailed in Doc 06 §6.5)"]
+        ENC["Adaptive Codec & Hybrid ABR\n(Detailed in Doc 02 §2.3 & §2.5)"]
+        USB_TX["8-Slot Async WinUSB TX\n(EP 0x03 OUT / EP 0x83 IN)"]
+        MON["CDC Serial & Feedback Client"]
+        UI["Hallmark Swiss Console WebView2\n(6 Tabs + config.json)"]
 
-        VDEV -->|"Audio Stream"| CAP
-        CAP -->|"PCM24 Frames"| ENC
-        ENC -->|"Lossless Packets (0xA55A)"| USB_TX
-        MON <-->|"Telemetry & Controls"| UI
+        VDEV --> CAP --> ENC --> USB_TX
+        MON <--> UI
     end
 
-    subgraph RP2350["Waveshare RP2350-Zero (USB Bridge Hardware — copy_to_ram SRAM)"]
-        EP["WinUSB Bulk EP 0x03 OUT / EP 0x83 IN + CDC ACM"]
-        C0["Core 0: USBCTRL_IRQ (512B RX Buf), 14B Stream Reassembler & EP 0x83 ACK"]
-        C1["Core 1: Opsi B Lossless Unpacker (< 0.03 ms in SRAM)"]
-        DMA["Chained Ping-Pong DMA (128 Blocks, Fast-Refill 16, Q16 Fade-In)"]
-        PIO["PIO0 4-Lane Synchronous I2S (147.43 MHz Exact Integer Clock Lock)"]
+    subgraph RP2350["3. Waveshare RP2350-Zero (copy_to_ram)"]
+        EP["USB Device Endpoints\n(WinUSB + CDC ACM)"]
+        C0["Core 0: USB RX & 14B Reassembler"]
+        C1["Core 1: Adaptive SRAM Unpacker"]
+        DMA["Chained Ping-Pong DMA\n(Detailed in Doc 03 §3.4)"]
+        PIO["PIO0 4-Lane I2S Master\n(48 / 96 kHz Exact Lock)"]
 
-        USB_TX -->|"USB Cable (WinUSB)"| EP
-        EP --> C0 --> C1 --> DMA --> PIO
-        C0 -.->|"Queue Feedback & Stats"| MON
+        USB_TX --> EP --> C0 --> C1 --> DMA --> PIO
+        C0 -.->|"EP 0x83 + Stats"| MON
     end
 
-    subgraph HT306["LG HT306 Home Theater Hardware"]
-        PS["IC602: Pulsus PS9850 (69-Band EQ + ASRC 192kHz)"]
-        TAS["IC701/IC702: TI TAS5352 (330W RMS Class-D)"]
-        SPK["6x Speakers: Front L/R, Surround L/R, Center, Subwoofer (5.1)"]
-
-        PIO -->|"BCK, LRCK, ADATA0/1/2/3"| PS
-        PS --> TAS --> SPK
+    subgraph HT306["4. LG HT306 Home Theater"]
+        PS["IC602: Pulsus PS9850"] --> TAS["IC701/702: TI TAS5352"] --> SPK["6 Physical Speakers (5.1)"]
+        PIO -->|"BCK, LRCK, ADATA0..2"| PS
     end
 ```
 
@@ -86,9 +76,9 @@ flowchart TD
   - Auto-detects device insertion, removal, and Windows Sleep/Resume transitions (`HandleSystemResume()` cancels/drains pending `OVERLAPPED` I/O safely).
   - Measures USB host scheduling stall debt via `QueryPerformanceCounter` (`>= 10 ms` cumulative / `>= 16 ms` single wait, `-3 ms` decay).
 
-### FR-03: Opsi B Lossless Compression & Hybrid ABR (`AdaptiveUsbBudgetController`)
+### FR-03: Adaptive Multi-Stage Lossless Compression & Hybrid ABR (`AdaptiveUsbBudgetController`)
 * **Frame Size:** 48 samples per channel per sub-frame (`0.5 ms` @ 96 kHz, `1.0 ms` @ 48 kHz).
-* **Opsi B Compression Tools:** Adaptive Order `0/1/2/4` predictors, `0x7F` Silent-Channel Skip (`0` bits), Pairwise Mid-Side Stereo (`FL/FR`, `SL/SR`), 1-bit Fine-Shift (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), and Packed Verbatim fallback (`32b 1,166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
+* **Multi-Stage Compression Tools:** Adaptive Order `0/1/2/4` predictors, `0x7F` Silent-Channel Skip (`0` bits), Pairwise Mid-Side Stereo (`FL/FR`, `SL/SR`), 1-bit Fine-Shift (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), and Packed Verbatim fallback (`32b 1,166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
 * **Hybrid ABR Guarantee (`<= 960 KB/s`):** Combines **VBV Leaky-Bucket** (`960 KB/s` drain, `8,192 B` 1-bit / `16,384 B` 2-bit step-down), **Slow EWMA** (`> 1,040 KB/s`), **RP2350 BBA** (`Q < 24` / `< 12` / `>= 42`), and **QPC TX Stall** signals. Audio stays **24-bit bit-exact** under normal headroom, trims in **1-bit fine increments with TPDF dither** down to a **`16-bit` floor** under sustained load, and recovers after **`1,500 ms`** stability (`<= 950 / <= 915 KB/s`), with manual **`Mode Experiment` (`1..24 bit`)** bypass available in UI.
 
 ### FR-04: Bit-Perfect Integrity, DSP Filter Chain & Persistence

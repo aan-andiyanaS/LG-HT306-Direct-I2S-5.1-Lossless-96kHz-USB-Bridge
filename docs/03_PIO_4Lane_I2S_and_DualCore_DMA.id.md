@@ -64,33 +64,25 @@ Untuk menjamin aliran audio bebas *glitch* tanpa pernah mematikkan interupsi glo
 
 ```mermaid
 flowchart LR
-    subgraph CORE0["Core 0 (USB & Kontrol — SRAM copy_to_ram)"]
-        USB_IRQ["USBCTRL_IRQ (Prioritas Tertinggi 0x00)\nCFG_TUD_VENDOR_EPSIZE = 512B Multi-Packet RX"]
-        USB_TASK["ht306_usb_task() + EP 0x83 TX\nFIFO RX TinyUSB 8192B | ACK via tud_vendor_tx_cb()\nLog CDC [VU 5.1] mengalah saat tud_vendor_available > 0"]
-        REASM["ht306_usb_process_vendor_stream()\nReassembler Streaming (min_pkt_len = 14B\nreq <= free_slots * 14B)"]
-        USB_IRQ --> USB_TASK --> REASM
+    subgraph CORE0["Core 0 (USB & Kontrol — SRAM)"]
+        USB_IRQ["USBCTRL_IRQ (Prio 0)"] --> USB_TASK["ht306_usb_task + EP 0x83"] --> REASM["Reassembler Streaming 14B"]
     end
 
-    subgraph SPSC1["Antrean Wait-Free 1"]
-        PKT_Q["g_packet_queue[64]\ng_pkt_write_count / g_pkt_read_count\n+ __dmb()"]
+    subgraph SPSC1["Antrean SPSC 1"]
+        PKT_Q["g_packet_queue[64]"]
     end
 
-    subgraph CORE1["Core 1 (Unpacker Dedikasi di SRAM)"]
-        DEC["ht306_lossless_decode_frame_ex()\n(Opsi B: Mid-Side, Silent 0x7F, Fine-Shift 0..15\nPacked Verbatim 32/24/16/12/10b + CRC-8)"]
-        INT["ht306_i2s_write_frames_6ch()\n(LUT 4-Lane Nibble 1.024 B)"]
-        DEC --> INT
+    subgraph CORE1["Core 1 (Unpacker SRAM)"]
+        DEC["Dekoder Lossless Adaptif"] --> INT["LUT 4-Lane Nibble"]
     end
 
-    subgraph SPSC2["Antrean Wait-Free 2"]
-        PIO_RB["g_pio_ring_buffer[128 Blok]\nPrefill 64 Blok | Fast-Refill 16 Blok\ng_ring_block_rate[128] + __dmb()"]
+    subgraph SPSC2["Antrean SPSC 2"]
+        PIO_RB["g_pio_ring_buffer[128]"]
     end
 
     subgraph HW_DMA["Hardware DMA & PIO0"]
-        DMA_AB["Chained DMA Channel A <-> B\nht306_dma_irq_handler + Fade-In Q16 48-Frame\n+ Hysteretic PLL / Integer Clock Lock"]
-        SIL["g_silence_block (Zero Fallback)"]
-        PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
-        DMA_AB --> PIO_SM
-        SIL -.->|"Saat Underrun / Idle"| DMA_AB
+        DMA_AB["Chained DMA (A <-> B)"] --> PIO_SM["PIO0_SM0 (GP2..GP6)"]
+        SIL["g_silence_block"] -.->|"Underrun"| DMA_AB
     end
 
     REASM --> PKT_Q --> DEC
@@ -118,43 +110,51 @@ flowchart LR
 
 Untuk mencegah *glitch*, bunyi letupan transien, maupun pergeseran frekuensi clock di tingkat mikrokontroler, paket yang masuk melewati empat tahapan filter pengaman deterministik sebelum keluar ke `IC602 (Pulsus PS9850)`:
 
+### Alur Utama Sinkronisasi & Pengaman Hardware (`Ringkasan`)
+
+```mermaid
+flowchart LR
+    U1["1. Aliran WinUSB\n(EP 0x03 OUT)"] --> U2["2. Filter Sync 0xA55A\n& Checksum CRC-8"]
+    U2 --> U3["3. Dekode Core 1\n& Interleave 4-Lane"]
+    U3 --> U4["4. Status Ring DMA\n(64 / 16 / Nol)"]
+    U4 --> U5["5. Fade-In Q16\n(Ramp 48-Frame)"]
+    U5 --> U6["6. Kontrol Clock\n(PLL / Int Lock)"]
+    U6 --> U7["7. PIO0_SM0\n(GP2..GP6 I2S)"]
+```
+
+#### Pecahan A: Mesin Status Buffer DMA, Fast-Refill (`16`) & Fade-In Bangun (`Q16`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> IdleSilence: Inisialisasi Hardware (g_silence_block)
+
+    IdleSilence: Idle / Fallback Hening\nKirim g_silence_block | g_need_fade_in = true
+    ColdPrefill: Prefill Awal Stream\nTunggu Q >= 64 Blok (32 ms @ 96k)
+    UnderrunRecovery: Pemulihan Cepat (Fast-Refill)\nCukup Tunggu Q >= 16 Blok (8 ms @ 96k)
+    FadeInBlock: Blok Fade-In Q16 (1 Blok)\nRamp linear i / 48 untuk 48 frame perdana
+    ActiveStream: Pemutaran DMA Kontinyu\nChained Ping-Pong A <-> B (0 mutasi bit)
+
+    IdleSilence --> ColdPrefill: Paket Awal Masuk
+    ColdPrefill --> FadeInBlock: Q >= 64 Tercapai
+    FadeInBlock --> ActiveStream: Ramp Selesai
+    ActiveStream --> IdleSilence: Ring Kosong (Underrun / Jeda Host)
+    IdleSilence --> UnderrunRecovery: Host Mengirim Ulang Pasca-Underrun
+    UnderrunRecovery --> FadeInBlock: Q >= 16 Tercapai
+```
+
+#### Pecahan B: Logika Kendali Clock Ganda (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
+
 ```mermaid
 flowchart TD
-    USB_RX["Aliran WinUSB Bulk Masuk (EP 0x03 OUT)\nPaket USB 1.1 64B -> Buffer IRQ 512B -> FIFO 8192B"]
-    PARS{"Sync Word == 0xA55A\n& CRC-8 (poly 0x07) Valid?"}
-    DROP["Buang Byte Rusak / Catat Err\nPertahankan Penyelarasan Sync"]
-    Q1["Dorong ke Antrean Core 0 -> Core 1\ng_packet_queue[64] via __sev()"]
+    TICK["Interupsi DMA Selesai Blok\nBaca Isi Antrean Q & Mode"] --> MODE{"g_host_asrc_active == true\n& div_frac8 == 0?"}
 
-    C1_DEC["Dekoder SRAM Statis Core 1 (< 0,03 ms)\nRekonstruksi Mid-Side + Rice Unpack -> Interleave 4-Lane"]
-    RB_CHK{"Status Putar & Isi Ring Buffer\n(g_pio_ring_buffer[128])"}
+    MODE -->|"Ya (Desktop / Direct Studio)"| ASRC["Integer Clock Lock Tetap\ndiv_int = 12 (96k) / 24 (48k), frac8 = 0"]
+    ASRC --> FB["Kirim Q & Flag Lock lewat EP 0x83\nRateResampler6Ch PC Menyesuaikan Drift"]
 
-    PREFILL["Mulai Awal IDLE:\nTunggu Isi >= 64 Blok Terkumpul\nKeluarkan g_silence_block Sementara"]
-    FAST_RE["Pemulihan Underrun:\nFast-Refill >= 16 Blok (8 ms @ 96k)\nLanjutkan Pemutaran Lebih Cepat"]
-    ZERO_FB["Ring Kosong / Jeda Host:\nAlihkan Pointer DMA -> g_silence_block\nAktifkan Tanda g_need_fade_in = true"]
-
-    FADE{"g_need_fade_in Aktif?\n(Blok Pertama Pasca-Diam/Underrun)"}
-    RAMP["Filter Fade-In Linear Q16 (48 Sampel)\nKalikan Amplitudo x (i / 48) via Ramp Block"]
-
-    CLK{"Mode Kontrol Clock?\nInteger Boundary & g_host_asrc_active"}
-    INT_CLK["Integer Clock Lock Tetap:\ndiv_int = 12 (96k) / 24 (48k), frac8 = 0\nLapor Level Q lewat EP 0x83 ke ASRC PC"]
-    HYST_PLL["Schmitt-Trigger Hysteretic PLL:\n< 24 Lambat | > 104 Cepat | Reset @ 64\nstep = 2 (48k) / 1 (96k)"]
-
-    PIO_OUT["PIO0_SM0 Falling-Edge BCK\nGP2 (LRCK), GP3 (BCK), GP4..GP6 (ADATA0..2)"]
-
-    USB_RX --> PARS
-    PARS -->|"Tidak"| DROP --> USB_RX
-    PARS -->|"Ya"| Q1 --> C1_DEC --> RB_CHK
-
-    RB_CHK -->|"Start Awal & Q < 64"| PREFILL --> ZERO_FB
-    RB_CHK -->|"Pemulihan & Q < 16"| FAST_RE --> ZERO_FB
-    RB_CHK -->|"Kosong (Q == 0)"| ZERO_FB --> CLK
-    RB_CHK -->|"Siap (Q >= Target)"| FADE
-
-    FADE -->|"Ya"| RAMP --> CLK
-    FADE -->|"Tidak (Kontinu)"| CLK
-
-    CLK -->|"ASRC PC Aktif"| INT_CLK --> PIO_OUT
-    CLK -->|"Bit-Perfect Direct"| HYST_PLL --> PIO_OUT
+    MODE -->|"Tidak (Bit-Perfect PLL)"| BAND{"Cek Posisi Isi Ring Q"}
+    BAND -->|"Q < 24"| SLOW["Perlambat Clock I2S\n(+step frac8)"]
+    BAND -->|"Q > 104"| FAST["Percepat Clock I2S\n(-step frac8)"]
+    BAND -->|"Sekitar Tengah (64)"| NOM["Kembali ke Divider Nominal\n(step = 1 @ 96k, step = 2 @ 48k)"]
 ```
 
 ### Penjelasan Filter Pengaman Hardware Per Bagian

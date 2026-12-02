@@ -16,54 +16,32 @@ The following diagram maps the 6-channel audio signal flow (`FL, FR, C, LFE, SL,
 flowchart TB
     subgraph PC["1. HOST PC WINDOWS 10/11 (pc_stream_app)"]
         direction TB
-        APPS["Playback Applications\nJRiver / Spotify / Netflix / Games"]
-        VDEV["Virtual Audio Sink\nVB-CABLE ('LG HT306 Home Theater')\n48 kHz / 96 kHz Multichannel 5.1"]
-        APM["AudioPolicyManager & AudioEndpointHelper\nAuto-Switch Default Endpoint + Sync Friendly Names"]
-        CAP["AudioCapture (WASAPI eCapture / eRender)\nSinc+ASRC + StudioSurroundShaper + Soft Limiter\nTime-Alignment 0..25ms + Lip-Sync 0..200ms + Sweep"]
-        ENC["Lossless Opsi B & Hybrid ABR (lossless_codec.c)\nMid-Side + 0x7F Skip + Fine-Shift 1-bit + Verbatim\nVBV 960 KB/s + EWMA + BBA + QPC | Mode Experiment"]
-        USBTX["UsbTransport (8-Slot Async OVERLAPPED WinUSB)\nVID 0x2E8A : PID 0x4306 | Batch <= 6 Subframes (3,584 B)\nBulk EP 0x03 OUT + EP 0x83 IN Feedback + QPC Stall Sensor"]
-        WEBUI["Hallmark v2.0.0 Swiss Console (main_webview.cpp)\nWebView2 6-Tab SPA + 3D Stage + Tray + config.json"]
-
-        APPS --> VDEV --> CAP --> ENC --> USBTX
-        APM -.->|"Policy Config"| VDEV
-        USBTX <-->|"Telemetry & Hotplug"| WEBUI
+        APPS["Playback Apps\n(JRiver / Desktop)"] --> VDEV["VB-Cable Virtual Sink\n(48 / 96 kHz 5.1)"]
+        APM["AudioPolicyManager\n(COM Endpoint Switch)"] -.->|"Config"| VDEV
+        VDEV --> CAP["AudioCapture\n(DSP Chain — Doc 06 §6.5)"] --> ENC["Adaptive Codec + ABR\n(Codec Guard — Doc 02)"] --> USBTX["UsbTransport (8-Slot)\n(EP 0x03 OUT / 0x83 IN)"]
+        USBTX <-->|"Telemetry"| WEBUI["Hallmark Swiss Console\n(WebView2 6-Tab SPA)"]
     end
 
-    subgraph MCU["2. WAVESHARE RP2350-ZERO (Cortex-M33 @ 147.43 MHz — copy_to_ram SRAM)"]
+    subgraph MCU["2. WAVESHARE RP2350-ZERO (SRAM copy_to_ram)"]
         direction LR
-        TUSB["TinyUSB Stack\nUSBCTRL_IRQ Prio 0 | EPSIZE 512B RX\nEP 0x03/0x83 Vendor + EP 0x82 CDC"]
-        REASM["Core 0: ht306_usb_task()\n8192B RX FIFO + 14B Reassembler\nEP 0x83 Feedback & LED/VU (Yield on RX)"]
-        Q1["SPSC Queue 1\ng_packet_queue[64]\n__dmb() Lock-Free"]
-        UNPK["Core 1: ht306_core1_lossless_worker()\nOpsi B Decode < 0.03 ms\n+ 4-Lane Nibble Interleaver"]
-        Q2["SPSC Ring Buffer 2\ng_pio_ring_buffer[128 blocks]\nPrefill 64 | Fast-Refill 16 + __dmb()"]
-        DMA["Chained Ping-Pong DMA (A <-> B)\ng_silence_block + Q16 48-Frame Fade-In\nHysteretic PLL or Integer Clock Lock"]
-        PIO["PIO0_SM0 (i2s_multi.pio)\nOutput Falling-Edge BCK\nGP2..GP6 (8mA Drive Strength)"]
-
-        TUSB --> REASM --> Q1 --> UNPK --> Q2 --> DMA --> PIO
-        REASM -.->|"VU & Stats"| TUSB
+        TUSB["TinyUSB Stack\n(IRQ Prio 0 | 512B)"] --> REASM["Core 0: Reassembler\n& EP 0x83 Feedback"] --> Q1["g_packet_queue[64]"] --> UNPK["Core 1: Adaptive\nUnpacker (< 0.03 ms)"] --> Q2["g_pio_ring_buffer[128]"] --> DMA["Chained DMA\n(Sync — Doc 03 §3.4)"] --> PIO["PIO0_SM0\n(4-Lane I2S)"]
+        REASM -.->|"VU / Stats"| TUSB
     end
 
-    subgraph PROT["3. ANTI-BACKPOWERING PROTECTION LAYER (Power Domain Isolation: 3.3V PC vs HT306)"]
+    subgraph PROT["3. ANTI-BACKPOWERING ISOLATION (See §7.3)"]
         direction TB
-        OPT_IC["Option A (Hardware I_off Isolation)\n1x SN74LVC244A (VCC = VCC33 HT306)\nor 1x SN74AXC8T245 (Dual-Supply)\nor 2x 74LVC157 (Dual-Mode DVD+PC)"]
-        OPT_FW["Option B (Zero-IC Firmware Auto-Hi-Z)\n10k Series Resistor + 100k Pull-down to GP10\nSense VCC33 -> Set GP2..GP8 to Input Hi-Z"]
+        OPT_IC["Hardware I_off Buffer\n(SN74LVC244A on VCC33)"]
+        OPT_FW["Firmware GP10 Auto-Hi-Z\n(Zero-IC Fallback)"]
     end
 
     subgraph HT["4. LG HT306PD MAINBOARD (PCB EAX63554302)"]
         direction TB
-        INJ["5x Lifted Series Resistors (Pad B)\nR648(47R), R647(47R), R631..R633(100R)"]
-        MICOM["IC101: Audio MICOM (LC87F5M64A)\nBoot, Volume, EQ Presets, Power Control"]
-        PS["IC602: Pulsus PS9850\nPin 4..8: SBCK, SLRCK, SSDIN0..2\n69-Band Biquad EQ + ASRC + 6-Ch PWM\nCrystal X602 (19.2 MHz Intact)"]
-        AMP["IC701 & IC702: TI TAS5352\nDual Class-D MOSFET Power Stage\nPVDD 34.8V DC | GVDD 12.2V DC"]
-        SPK["JK701 -> 6 Physical Speakers (5.1)\nFL, FR, Center, Subwoofer (LFE), SL, SR"]
-
-        INJ --> PS --> AMP --> SPK
-        MICOM -->|"I2C (R638/R637) & nRESET (R636)\nLeft 100% Intact"| PS
+        INJ["Lifted SMD Pads (Pad B)\nR648, R647, R631..R633"] --> PS["IC602: Pulsus PS9850\n(69-Band EQ + PWM)"] --> AMP["IC701/702: TI TAS5352\n(330W Class-D)"] --> SPK["6 Speakers (5.1)"]
+        MICOM["IC101: MICOM (LC87F5M64A)"] -->|"I2C Intact"| PS
     end
 
-    USBTX ==>|"USB Type-C (WinUSB Bulk)"| TUSB
-    USBTX -.->|"CDC ACM Serial"| TUSB
-    PIO ==>|"GP2..GP6 (LRCK, BCK, ADATA0..2)"| PROT ==>|"Via 33-Ohm Series Resistors"| INJ
+    USBTX ==>|"USB Bulk + CDC"| TUSB
+    PIO ==>|"GP2..GP6 (33R Series)"| PROT ==> INJ
 ```
 
 ---
@@ -158,39 +136,41 @@ flowchart LR
 
 The diagram below highlights the root cause of *back-powering* (the `VCC33` rail drops to `0V` when HT306 is in Standby/Off while RP2350-Zero receives continuous `5V` from PC USB) and illustrates how two protection schemes prevent hardware damage:
 
+### Power Domain Architecture (`PC Always-On` vs `HT306 Switched VCC33`)
+
 ```mermaid
-flowchart TB
-    subgraph PWR_PC["PC Power Domain (Always On While PC is Running)"]
-        USB5["USB VBUS PC (5V)"] -->|"Onboard LDO RP2350"| RP33["3.3V IOVDD RP2350-Zero"]
-        RP33 --> RP_IO["GP2..GP6 Output I2S 3.3V\n& GP8 MUX Select"]
+flowchart LR
+    subgraph PWR_PC["PC Domain (Always-On)"]
+        USB5["USB VBUS (5V)"] --> RP33["RP2350 LDO (3.3V)"] --> RP_IO["GP2..GP6 Outputs"]
     end
 
-    subgraph PWR_HT["LG HT306 Power Domain (SMPS -> PN901 -> Mainboard)"]
-        AC["Mains AC 220V\n(SMPS HOT CIRCUIT Area\nC903 68uF/450V)"] --> T901["SMPS Standby (T901)"]
-        AC --> T902["SMPS Power (T902)"]
-        T901 --> R37["Always-On 3.7VA Rail\n(PN901 Pin 8-9 | C122 3.70V)"]
-        R37 --> MIC_P["IC101 MICOM Supply (~3.48V)\n& Front IR RC301"]
-        R37 --> IC102["IC102: Regulator 278R33\nPin 4 VCTL <- V33_CTL (R124)"]
-        MIC_P -->|"P_CTL & V33_CTL\nHIGH when Power ON\nLOW when Standby/Off"| IC102
-        IC102 -->|"Pin 2 Out -> C146 (+)\n3.28V when ON | 0V when Standby"| VCC33["VCC33 Rail -> IC602 VDD_IO"]
-        T902 -->|"Active when ON"| R_HI["VCC50 (5V) | 12V (GVDD)\nPVDD 34.8V-37.35V -> TAS5352"]
+    subgraph PWR_HT["LG HT306 Domain (SMPS -> Mainboard)"]
+        AC["Mains AC 220V"] --> T901["Standby T901\n(3.7VA Rail)"]
+        AC --> T902["Main T902\n(VCC50 / PVDD 34.8V)"]
+        T901 --> MIC_P["IC101 MICOM (~3.48V)"]
+        T901 --> IC102["IC102 Reg 278R33"]
+        MIC_P -->|"V33_CTL\n(ON=HIGH)"| IC102
+        IC102 -->|"3.28V ON / 0V Stby"| VCC33["VCC33 -> IC602 VDD_IO"]
     end
 
-    subgraph GUARD_A["Protection Option A: Hardware I_off Buffer IC (Recommended)"]
-        BUF["SN74LVC244A (VCC = VCC33)\nor SN74AXC8T245 (VCCA=3V3, VCCB=VCC33)"]
-        RP_IO -->|"Input 3.3V"| BUF
-        VCC33 -->|"Buffer Power Supply"| BUF
-        BUF -->|"ON: Pass I2S Signals via 33R\nStandby (VCC33=0V): Complete Hi-Z (I_off)"| IC602_IN["Pin 4..8 IC602 (PS9850)"]
-    end
+    GND_BUS["Star Ground: RP2350 GND <==> HT306 DGND"]
+```
 
-    subgraph GUARD_B["Protection Option B: GP10 Voltage Sense + Firmware Hi-Z"]
-        DIV["10 kOhm Series + 100 kOhm Pull-down to GND"]
-        FW_CHK["RP2350 GP10 (Digital Input)"]
-        VCC33 -->|"Voltage Sensing"| DIV --> FW_CHK
-        FW_CHK -->|"GP10 == LOW: Set GP2..GP8 = GPIO_IN (Hi-Z)\nGP10 == HIGH: Delay 300-500ms -> PIO0 ON"| IC602_IN
-    end
+#### Primary Scheme: Hardware `I_off` Buffer (`SN74LVC244A` — Recommended)
 
-    GND_BUS["Mandatory Reference: GND RP2350-Zero <==> DGND Mainboard HT306 (Short Thick Wire)"]
+```mermaid
+flowchart LR
+    RP_A["RP2350 GP2..GP6 (3.3V)"] -->|"Input A"| BUF["SN74LVC244A\n(Powered by VCC33)"]
+    VCC_A["HT306 VCC33 (C146+)"] -->|"Supply VCC"| BUF
+    BUF -->|"HT306 ON: Pass via 33R\nStandby (0V): Hi-Z (I_off)"| PS_A["IC602 Pins 4..8"]
+```
+
+#### Zero-IC Alternative: `GP10` Voltage Sense + Firmware Auto-Hi-Z
+
+```mermaid
+flowchart LR
+    VCC_B["HT306 VCC33"] --> DIV["10 kR Series +\n100 kR Pull-Down"] --> GP10["RP2350 GP10 In"]
+    GP10 -->|"LOW (0V): GP2..GP8 Hi-Z\nHIGH (3.3V): Delay 400ms -> PIO0 ON"| PS_B["IC602 Pins 4..8"]
 ```
 
 ---
@@ -199,24 +179,23 @@ flowchart TB
 
 ```mermaid
 stateDiagram-v2
-    [*] --> BOOT_HIZ: RP2350 Plugged into PC USB
-    BOOT_HIZ: All I2S Pins (GP2..GP8) in Hi-Z / Isolated State\nBlue Standby LED | WinUSB Endpoint Enumerated by Windows
+    [*] --> BOOT_HIZ: USB Connected
+    BOOT_HIZ: I2S Pins Hi-Z / Isolated\nBlue Standby LED | USB Active
 
-    BOOT_HIZ --> WAIT_HT306_ON: Sense VCC33 HT306 (Hardware I_off or GP10 == LOW)
-    WAIT_HT306_ON --> HT306_BOOT_DELAY: HT306 Powered ON (AUX Mode, VCC33 reaches 3.28V)
+    BOOT_HIZ --> WAIT_HT306_ON: Monitor VCC33 / GP10
+    WAIT_HT306_ON --> HT306_BOOT_DELAY: HT306 ON (VCC33 = 3.28V)
+    HT306_BOOT_DELAY: Wait 300-500 ms\nIC101 I2C Init Complete
+    HT306_BOOT_DELAY --> I2S_IDLE_ZERO: Enable I2S Buffer\nStream g_silence_block
 
-    HT306_BOOT_DELAY: Wait 300-500 ms for IC101 I2C init & IC602 reset completion
-    HT306_BOOT_DELAY --> I2S_IDLE_ZERO: Enable I2S Outputs / Buffer Active\nPIO0 Streams g_silence_block (Zero Audio 0x00000000)
+    I2S_IDLE_ZERO --> STREAMING_ACTIVE: EP 0x03 Packets Active
+    STREAMING_ACTIVE: 48k (Green) / 96k (Purple)\nPIO0 4-Lane + Clock Lock
 
-    I2S_IDLE_ZERO --> STREAMING_ACTIVE: USB Bulk Packets (0xA55A) Received on EP 0x03
-    STREAMING_ACTIVE: 48 kHz Mode (Green LED) / 96 kHz Mode (Purple LED)\nCore 1 Decode < 0.03 ms + PIO0 4-Lane + PLL Drift Tracking
+    STREAMING_ACTIVE --> I2S_IDLE_ZERO: PC Stopped -> Zero Silence
+    STREAMING_ACTIVE --> SAFE_ISOLATE: HT306 Standby (VCC33 = 0V)
+    I2S_IDLE_ZERO --> SAFE_ISOLATE: HT306 Standby (VCC33 = 0V)
 
-    STREAMING_ACTIVE --> I2S_IDLE_ZERO: PC Paused / Stopped (Fallback to g_silence_block)
-    STREAMING_ACTIVE --> SAFE_ISOLATE: HT306 Powered Off / Standby (VCC33 drops to 0V)
-    I2S_IDLE_ZERO --> SAFE_ISOLATE: HT306 Powered Off / Standby (VCC33 drops to 0V)
-
-    SAFE_ISOLATE: Hardware I_off / Firmware immediately disconnects outputs to Hi-Z\nWindows DOES NOT lose USB connection (Anti Disconnect-Loop)
-    SAFE_ISOLATE --> WAIT_HT306_ON: HT306 Standby
+    SAFE_ISOLATE: Instant I_off / Firmware Hi-Z\nUSB Link Stays Connected
+    SAFE_ISOLATE --> WAIT_HT306_ON: Ready for Next Power-On
 ```
 
 ---
@@ -230,7 +209,7 @@ stateDiagram-v2
 | **`I2S_ADATA0`** (`SL/FR`) | `GP4` | `33 Ω` series | **`R631`** (`100 Ω`) | `TP610` | **Pin 6** (`SSDIN0`) |
 | **`I2S_ADATA1`** (`FL/SR`) | `GP5` | `33 Ω` series | **`R632`** (`100 Ω`) | `TP611` | **Pin 7** (`SSDIN1`) |
 | **`I2S_ADATA2`** (`C/LFE`) | `GP6` | `33 Ω` series | **`R633`** (`100 Ω`) | `TP612` | **Pin 8** (`SSDIN2`) |
-| **Sense `VCC33` *(Option B)*** | `GP10` | `10 kΩ` series + `100 kΩ` to `GND` | *(Do not lift any resistor)* | — | **`+` Leg of `C146`** / **`IC102` Pin 2** (`3.28V` ON / `0V` Standby) |
+| **Sense `VCC33` *(Firmware Auto-Hi-Z)*** | `GP10` | `10 kΩ` series + `100 kΩ` to `GND` | *(Do not lift any resistor)* | — | **`+` Leg of `C146`** / **`IC102` Pin 2** (`3.28V` ON / `0V` Standby) |
 | **`MUX_SELECT` *(Dual-Mode)*** | `GP8` | Pull-down `10 kΩ` to `GND` | *(Uses 2× `74LVC157`, powered by `VCC33`)* | — | Pin `Select` on both `74LVC157` ICs |
 | **Common Ground** | `GND` | Short thick wire | `DGND` point near `IC602` | — | Common reference **must be soldered first** |
 | **Not Connected** | `GP7`, `GP9` | — | Pin 9 `IC602` (`SSDIN3`) is NC; `RCU_IN` is on `3.7VA` | — | **Do not connect** during initial I2S setup |
@@ -282,6 +261,6 @@ Every subsystem in the repository enforces dedicated filters and safety gates at
 | Domain Layer | Protection & Filtering Pipelines Covered | Detailed Documentation |
 | :--- | :--- | :--- |
 | **PC Audio DSP Chain** | Format normalization (`1.0..7.1 -> 5.1`), 64-phase Polyphase Blackman Sinc + Closed-Loop `EP 0x83` Micro-ASRC, `StudioSurroundShaper` Butterworth biquads (`24 Hz / 110 Hz / 120 Hz / 6.5 kHz / 12 kHz`) + `15 ms` Haas delay, `ApplyOutputTopology` fold-down, `tanh()` Soft Limiter (`0.85 -> 0.9885`), Time-Alignment (`0..25 ms`), Lip-Sync (`0..200 ms`), Silence Gate (`~600 ms`). | [06. JRiver Audio Topology §6.5](./06_JRiver_Audio_Data_Topology.md#65-complete-pc-audio-dsp--safety-filter-pipeline-pc_stream_app) |
-| **Lossless Codec & USB Bandwidth Guard** | **Opsi B** compression (`0x7F` Silent Skip, Pairwise Mid-Side, `0..15` 1-bit Fine-Shift, Packed Verbatim `32..10b`) paired with **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1,040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), TPDF dither, `16-bit` safe floor, `1,500 ms` hold, and **Mode Experiment (`1..24 bit`)**. | [02. Lossless 96 kHz Codec §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode) |
+| **Lossless Codec & USB Bandwidth Guard** | **Adaptive Multi-Stage** compression (`0x7F` Silent Skip, Pairwise Mid-Side, `0..15` 1-bit Fine-Shift, Packed Verbatim `32..10b`) paired with **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1,040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), TPDF dither, `16-bit` safe floor, `1,500 ms` hold, and **Mode Experiment (`1..24 bit`)**. | [02. Lossless 96 kHz Codec §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode) |
 | **RP2350 Hardware Sync & Wakeup Filters** | `0xA55A` + `CRC-8` streaming reassembly, Prefill (`64`) vs Underrun Fast-Refill (`16`), `Q16` 48-sample wakeup fade-in ramp, `g_silence_block` zero fallback, and Dual Clock Drift Filter (`Hysteretic PLL` vs `Integer Clock Lock` `147.428571 MHz`). | [03. PIO 4-Lane I2S & DMA §3.4](./03_PIO_4Lane_I2S_and_DualCore_DMA.md#34-hardware-synchronization--protection-filter-flow-rp2350-zero) |
-| **Electrical & Power Isolation** | Option A (`SN74LVC244A` partial-power-down `I_off` powered by `VCC33`) and Option B (`GP10` voltage sense `10 kΩ / 100 kΩ` auto-Hi-Z), stopping `3.3 V` USB back-powering into `IC602` when HT306 is off. | [07. Complete Topology §7.3 & §7.4](./07_Complete_Architecture_and_Topology.md#73-electrical-topology-power-domains--anti-backpowering-protection) |
+| **Electrical & Power Isolation** | Hardware `I_off` Buffer (`SN74LVC244A` powered by `VCC33`) and Zero-IC `GP10` Voltage Sense (`10 kΩ / 100 kΩ` auto-Hi-Z), stopping `3.3 V` USB back-powering into `IC602` when HT306 is off. | [07. Complete Topology §7.3 & §7.4](./07_Complete_Architecture_and_Topology.md#73-electrical-topology-power-domains--anti-backpowering-protection) |

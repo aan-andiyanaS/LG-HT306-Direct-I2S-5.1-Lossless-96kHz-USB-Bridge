@@ -10,7 +10,7 @@
 [![Tests: 100% Passing](https://img.shields.io/badge/Verification-100%25%20Bit--Exact-brightgreen.svg)](docs/04_Build_Flash_and_JRiver_Setup.md)
 
 > [!TIP]
-> **Hardware Integration Verified (`v1.0.0-ht306-integrated`):** Live bench integration on an actual **LG HT306 (`EAX63554302`)** mainboard (`IC602 Pulsus PS9850`) succeeded with all **6 discrete speakers (`FL, FR, C, LFE, SL, SR`) verified 100% accurate** over Direct-I2S (`48 kHz` / `96 kHz`), asynchronous **8-slot WinUSB**, **Opsi B adaptive codec + Hybrid ABR (`<= 960 KB/s`)**, and **Hysteretic PLL / Integer Clock Lock**.
+> **Hardware Integration Verified (`v1.0.0-ht306-integrated`):** Live bench integration on an actual **LG HT306 (`EAX63554302`)** mainboard (`IC602 Pulsus PS9850`) succeeded with all **6 discrete speakers (`FL, FR, C, LFE, SL, SR`) verified 100% accurate** over Direct-I2S (`48 kHz` / `96 kHz`), asynchronous **8-slot WinUSB**, **Adaptive Multi-Stage Lossless Codec + Hybrid ABR (`<= 960 KB/s`)**, and **Hysteretic PLL / Integer Clock Lock**.
 
 **A high-performance Multichannel Digital Audio Bridge (*Direct-to-PWM Processor*) powered by `Waveshare RP2350-Zero` to transform legacy LG HT306 DVD Home Theaters (`HT306SU` / `HT306SF` / `HT306PD`) into a pure digital 5.1/7.1 Surround sound system streaming up to `96 kHz / 24-bit Lossless` from PC (JRiver Media Center) — while preserving 100% of LG's stock Hardware EQ features.**
 
@@ -41,31 +41,33 @@ In simple terms, the complete audio pipeline flows as follows:
 $$\text{Player (JRiver / Windows)} \longrightarrow \text{VB-Cable (Virtual Soundcard)} \longrightarrow \text{HT306 Desktop App} \longrightarrow \text{RP2350-Zero} \longrightarrow \text{LG HT306 Amplifier} \longrightarrow \text{6 Speakers}$$
 
 ```mermaid
-flowchart TB
-    subgraph PC["1. Host PC (Windows 10 / 11)"]
-        APP["Audio Players<br/>(JRiver / YouTube / Spotify / Movies)"]
-        VBC["Virtual Soundcard (VB-Cable)<br/>LG HT306 Home Theater<br/>(Dual-Endpoint: Playback & Loopback)"]
-        HOST["HT306 Desktop App (ht306_desktop_app)<br/>WASAPI Capture + Resampler &le; 96 kHz<br/>+ Lossless Delta-Rice Encoder + WinUSB"]
-        APP ==>|"Audio Stream"| VBC
-        VBC ==>|"Loopback Capture"| HOST
+flowchart LR
+    subgraph PC["1. Host PC (Windows 10/11)"]
+        direction TB
+        APP["Audio Players\n(JRiver / Desktop Audio)"]
+        VBC["Virtual Soundcard\n(VB-Cable 5.1 Sink)"]
+        HOST["HT306 Desktop App\n(DSP + Adaptive Codec + ABR)"]
+        APP --> VBC --> HOST
     end
 
-    subgraph MCU["2. Waveshare RP2350-Zero (USB Bridge)"]
-        C0["Core 0: TinyUSB Receiver<br/>WinUSB Bulk (EP 0x03 OUT)<br/>Ring Buffer + Reassembly"]
-        C1["Core 1: Lossless Decoder<br/>Unpacks to PCM 32-bit (&lt; 0.03 ms)"]
-        PIO["DMA Ping-Pong + PIO0 Engine<br/>Synchronous Multi-Lane I2S Master<br/>(BCK, LRCK, ADATA0..2)"]
+    subgraph MCU["2. Waveshare RP2350-Zero"]
+        direction TB
+        C0["Core 0: TinyUSB Receiver\n(WinUSB + Feedback EP 0x83)"]
+        C1["Core 1: Lossless Unpacker\n(Static SRAM Decoder)"]
+        PIO["DMA Ping-Pong + PIO0\n(4-Lane I2S Master)"]
         C0 --> C1 --> PIO
     end
 
-    subgraph HT306["3. LG HT306 Home Theater"]
-        PS["IC602: Pulsus PS9850<br/>(Digital PWM Processor + 69-Band EQ)"]
-        TAS["IC701/702: TI TAS5352<br/>(330W RMS Class-D Power Stage)"]
-        SPK["6 Physical Speakers (5.1 Surround)<br/>FL, FR, Center, Subwoofer, SL, SR"]
+    subgraph HT306["3. LG HT306 Mainboard"]
+        direction TB
+        PS["IC602: Pulsus PS9850\n(PWM DSP + 69-Band EQ)"]
+        TAS["IC701/702: TI TAS5352\n(330W Class-D Power Stage)"]
+        SPK["6 Physical Speakers (5.1)\n(FL, FR, C, LFE, SL, SR)"]
         PS --> TAS --> SPK
     end
 
-    HOST ==>|"USB Type-C (WinUSB Bulk)"| C0
-    PIO ==>|"5x 33 Ohm Damping Resistors<br/>(GP2..GP6)"| PS
+    HOST ==>|"WinUSB Bulk (EP 0x03)"| C0
+    PIO ==>|"33R Damping (GP2..GP6)"| PS
 ```
 
 ### The 4 Stages of the Audio Pipeline:
@@ -121,7 +123,7 @@ Deep technical documentation has been organized into dedicated bilingual modules
 | Document | Detailed Contents |
 | :--- | :--- |
 | 📄 **[01_Hardware_Architecture_and_Mod_Guide.md](docs/01_Hardware_Architecture_and_Mod_Guide.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/01_Hardware_Architecture_and_Mod_Guide.id.md))* | Detailed breakdown of LG HT306 ICs, anatomy of the **5 SMD series damping resistors** (*no trace cutting*), and why **`AUX` mode & `2 to 5.1 (PLII)` / Stock EQ** will never interfere with PC 5.1 audio. |
-| 📄 **[02_Lossless_96kHz_Codec_Specification.md](docs/02_Lossless_96kHz_Codec_Specification.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/02_Lossless_96kHz_Codec_Specification.id.md))* | **Opsi B Codec** (Adaptive `Order 0/1/2/4`, Mid-Side, `0x7F` Silent Skip, 1-bit Fine-Shift `0..15`, Packed Verbatim) + **Mermaid flowcharts** for compression & **Hybrid ABR (`VBV/EWMA/BBA/QPC`) + Mode Experiment**. |
+| 📄 **[02_Lossless_96kHz_Codec_Specification.md](docs/02_Lossless_96kHz_Codec_Specification.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/02_Lossless_96kHz_Codec_Specification.id.md))* | **Adaptive Multi-Stage Codec** (`Order 0/1/2/4`, Mid-Side, `0x7F` Silent Skip, 1-bit Fine-Shift `0..15`, Packed Verbatim) + **Mermaid flowcharts** for compression & **Hybrid ABR (`VBV/EWMA/BBA/QPC`) + Mode Experiment**. |
 | 📄 **[03_PIO_4Lane_I2S_and_DualCore_DMA.md](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md))* | Clock timing diagrams for **`i2s_multi.pio`**, `copy_to_ram` SRAM SPSC DMA, **Fast-Refill (`16`) & Q16 Fade-In**, and **Mermaid hardware synchronization & protection filter flowcharts**. |
 | 📄 **[04_Build_Flash_and_JRiver_Setup.md](docs/04_Build_Flash_and_JRiver_Setup.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/04_Build_Flash_and_JRiver_Setup.id.md))* | Step-by-step **firmware (`.uf2`)** and **PC desktop app (`ht306_desktop_app.exe`)** build guides, `.uf2` flashing, host test suites, and **JRiver Media Center (`DSP Studio`)** configuration. |
 | 📄 **[05_PC_Audio_Bridge_PRD_and_Architecture.md](docs/05_PC_Audio_Bridge_PRD_and_Architecture.md)**<br>*(ID: [Versi Bahasa Indonesia](docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md))* | Product Requirements Document (PRD) and technical architecture for the **HT306 PC Audio Bridge Companion (`pc_stream_app`)** on Windows 10/11. |

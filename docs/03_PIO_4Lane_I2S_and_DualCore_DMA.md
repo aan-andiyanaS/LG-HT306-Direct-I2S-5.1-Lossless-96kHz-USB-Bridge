@@ -64,33 +64,25 @@ To deliver glitch-free audio without ever disabling global interrupts (`__disabl
 
 ```mermaid
 flowchart LR
-    subgraph CORE0["Core 0 (USB & Control — SRAM copy_to_ram)"]
-        USB_IRQ["USBCTRL_IRQ (Highest Priority 0x00)\nCFG_TUD_VENDOR_EPSIZE = 512B Multi-Packet RX"]
-        USB_TASK["ht306_usb_task() + EP 0x83 TX\nTinyUSB 8192B RX FIFO | tud_vendor_tx_cb() ACK\nCDC [VU 5.1] yields when tud_vendor_available > 0"]
-        REASM["ht306_usb_process_vendor_stream()\nStreaming Reassembler (min_pkt_len = 14B\nreq <= free_slots * 14B)"]
-        USB_IRQ --> USB_TASK --> REASM
+    subgraph CORE0["Core 0 (USB & Control — SRAM)"]
+        USB_IRQ["USBCTRL_IRQ (Prio 0)"] --> USB_TASK["ht306_usb_task + EP 0x83"] --> REASM["14B Stream Reassembler"]
     end
 
-    subgraph SPSC1["Wait-Free Queue 1"]
-        PKT_Q["g_packet_queue[64]\ng_pkt_write_count / g_pkt_read_count\n+ __dmb()"]
+    subgraph SPSC1["SPSC Queue 1"]
+        PKT_Q["g_packet_queue[64]"]
     end
 
-    subgraph CORE1["Core 1 (Dedicated Unpacker in SRAM)"]
-        DEC["ht306_lossless_decode_frame_ex()\n(Opsi B: Mid-Side, 0x7F Silent, Fine-Shift 0..15\nPacked Verbatim 32/24/16/12/10b + CRC-8)"]
-        INT["ht306_i2s_write_frames_6ch()\n(1,024 B 4-Lane Nibble LUT)"]
-        DEC --> INT
+    subgraph CORE1["Core 1 (SRAM Unpacker)"]
+        DEC["Adaptive Lossless Decoder"] --> INT["4-Lane Nibble LUT"]
     end
 
-    subgraph SPSC2["Wait-Free Queue 2"]
-        PIO_RB["g_pio_ring_buffer[128 Blocks]\nPrefill 64 Blocks | Fast-Refill 16 Blocks\ng_ring_block_rate[128] + __dmb()"]
+    subgraph SPSC2["SPSC Queue 2"]
+        PIO_RB["g_pio_ring_buffer[128]"]
     end
 
-    subgraph HW_DMA["DMA & PIO0 Hardware"]
-        DMA_AB["Chained DMA Channel A <-> B\nht306_dma_irq_handler + Q16 Fade-In Ramp\n+ Hysteretic PLL / Integer Clock Lock"]
-        SIL["g_silence_block (Zero Fallback)"]
-        PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
-        DMA_AB --> PIO_SM
-        SIL -.->|"On Underrun / Idle"| DMA_AB
+    subgraph HW_DMA["DMA & PIO0"]
+        DMA_AB["Chained DMA (A <-> B)"] --> PIO_SM["PIO0_SM0 (GP2..GP6)"]
+        SIL["g_silence_block"] -.->|"Underrun"| DMA_AB
     end
 
     REASM --> PKT_Q --> DEC
@@ -118,43 +110,51 @@ flowchart LR
 
 To prevent buffer drops, transient clicks, or clock slippage inside the microcontroller, incoming packets pass through four deterministic hardware/firmware guard stages before reaching `IC602 (Pulsus PS9850)`:
 
+### Main Protection & Sync Flow (`Overview`)
+
+```mermaid
+flowchart LR
+    U1["1. WinUSB Stream\n(EP 0x03 OUT)"] --> U2["2. Sync 0xA55A\n& CRC-8 Filter"]
+    U2 --> U3["3. Core 1 Unpack\n& 4-Lane Nibble"]
+    U3 --> U4["4. DMA Ring State\n(64 / 16 / Zero)"]
+    U4 --> U5["5. Q16 Fade-In\n(48-Frame Ramp)"]
+    U5 --> U6["6. Clock Controller\n(PLL / Int Lock)"]
+    U6 --> U7["7. PIO0_SM0\n(GP2..GP6 I2S)"]
+```
+
+#### Sub-Flow A: DMA Ring Buffer State, Fast-Refill (`16`) & Wakeup Fade-In (`Q16`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> IdleSilence: Hardware Init (g_silence_block)
+
+    IdleSilence: Idle / Zero Fallback\nOutput g_silence_block | g_need_fade_in = true
+    ColdPrefill: Initial Startup Prefill\nWait until Q >= 64 Blocks (32 ms @ 96k)
+    UnderrunRecovery: Underrun Fast-Refill\nWait only until Q >= 16 Blocks (8 ms @ 96k)
+    FadeInBlock: Q16 Wakeup Fade-In (1 Block)\nLinear ramp i / 48 across 48 frames
+    ActiveStream: Continuous DMA Playback\nChained Ping-Pong A <-> B (0-bit mutation)
+
+    IdleSilence --> ColdPrefill: First Packets Arrive
+    ColdPrefill --> FadeInBlock: Q >= 64 Reached
+    FadeInBlock --> ActiveStream: Ramp Complete
+    ActiveStream --> IdleSilence: Ring Empty (Underrun / Host Pause)
+    IdleSilence --> UnderrunRecovery: Host Resumes Post-Underrun
+    UnderrunRecovery --> FadeInBlock: Q >= 16 Reached
+```
+
+#### Sub-Flow B: Dual Clock Synchronization Logic (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
+
 ```mermaid
 flowchart TD
-    USB_RX["Incoming WinUSB Bulk Stream (EP 0x03 OUT)\n64B USB 1.1 Packets -> 512B IRQ Buffer -> 8192B FIFO"]
-    PARS{"Sync Word == 0xA55A\n& CRC-8 (poly 0x07) Valid?"}
-    DROP["Discard Corrupt Byte / Increment Err\nKeep Sync Alignment Intact"]
-    Q1["Push to Core 0 -> Core 1 Queue\ng_packet_queue[64] via __sev()"]
+    TICK["DMA IRQ Block Complete\nRead Buffered Blocks Q & Mode"] --> MODE{"g_host_asrc_active == true\n& div_frac8 == 0?"}
 
-    C1_DEC["Core 1 Static SRAM Decoder (< 0.03 ms)\nMid-Side Reconstruct + Rice Unpack -> Interleave 4-Lane"]
-    RB_CHK{"Play State & Ring Buffer Fill\n(g_pio_ring_buffer[128])"}
+    MODE -->|"Yes (Desktop / Direct Studio)"| ASRC["Integer Clock Lock Fixed\ndiv_int = 12 (96k) or 24 (48k), frac8 = 0"]
+    ASRC --> FB["Report Q & Locked Flag on EP 0x83\nPC RateResampler6Ch Tracks Drift"]
 
-    PREFILL["IDLE Initial Start:\nWait until >= 64 BlocksBuffered\nStream g_silence_block meanwhile"]
-    FAST_RE["Underrun Recovery:\nFast-Refill >= 16 Blocks (8 ms @ 96k)\nResume Immediately"]
-    ZERO_FB["Ring Empty / Host Pause:\nSwitch DMA Pointer -> g_silence_block\nFlag g_need_fade_in = true"]
-
-    FADE{"g_need_fade_in Active?\n(First Block After Silence/Underrun)"}
-    RAMP["Q16 Linear Fade-In (48 Frames)\nMultiply Sample x (i / 48) via Ramp Block"]
-
-    CLK{"Clock Mode?\nInteger Boundary & g_host_asrc_active"}
-    INT_CLK["Integer Clock Lock Fixed:\ndiv_int = 12 (96k) / 24 (48k), frac8 = 0\nReport Q Level on EP 0x83 to PC ASRC"]
-    HYST_PLL["Schmitt-Trigger Hysteretic PLL:\n< 24 Slow | > 104 Fast | Reset @ 64\nstep = 2 (48k) / 1 (96k)"]
-
-    PIO_OUT["PIO0_SM0 Falling-Edge BCK\nGP2 (LRCK), GP3 (BCK), GP4..GP6 (ADATA0..2)"]
-
-    USB_RX --> PARS
-    PARS -->|"No"| DROP --> USB_RX
-    PARS -->|"Yes"| Q1 --> C1_DEC --> RB_CHK
-
-    RB_CHK -->|"Idle Start & Q < 64"| PREFILL --> ZERO_FB
-    RB_CHK -->|"Recovery & Q < 16"| FAST_RE --> ZERO_FB
-    RB_CHK -->|"Empty (Q == 0)"| ZERO_FB --> CLK
-    RB_CHK -->|"Ready (Q >= Target)"| FADE
-
-    FADE -->|"Yes"| RAMP --> CLK
-    FADE -->|"No (Continuous)"| CLK
-
-    CLK -->|"ASRC Active"| INT_CLK --> PIO_OUT
-    CLK -->|"Bit-Perfect Direct"| HYST_PLL --> PIO_OUT
+    MODE -->|"No (Bit-Perfect Hardware PLL)"| BAND{"Check Ring Fill Q"}
+    BAND -->|"Q < 24"| SLOW["Trim Clock Slower\n(+step frac8)"]
+    BAND -->|"Q > 104"| FAST["Trim Clock Faster\n(-step frac8)"]
+    BAND -->|"Near Center (64)"| NOM["Return to Nominal Divider\n(step = 1 @ 96k, step = 2 @ 48k)"]
 ```
 
 ### Stage-by-Stage Hardware Filter Explanation

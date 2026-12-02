@@ -81,31 +81,29 @@ flowchart LR
 Di dalam mainboard LG HT306, tugas pemrosesan suara dibagi ke dalam **2 chip yang terpisah**:
 
 ```mermaid
-flowchart TD
-    subgraph MT["1. IC501: MediaTek MT1389MH (Otak DVD & Upmixer)"]
-        AUX["Input RCA AUX (Kosong)"] --> ADC["ADC Stereo"]
-        ADC --> PL2["DSP Upmixer 2 to 5.1\n(Dolby Pro Logic II / Matrix)"]
-        PL2 --> OUT_MT["Output I2S MT1389MH\n(ADATA0, ADATA1, ADATA2)"]
-        EQ_CMD["Pengirim Resep EQ & Unmute 6-Ch\nvia Jalur I2C (SDA / SCL)"]
+flowchart LR
+    subgraph MT["1. IC501: MediaTek MT1389MH"]
+        direction TB
+        AUX["Input RCA AUX"] --> ADC["ADC Stereo"] --> PL2["DSP Upmixer 2-to-5.1 PLII"] --> OUT_MT["Output I2S (Terputus)"]
+        EQ_CMD["Jalur I2C (SDA / SCL)"]
     end
 
-    subgraph CUT["5 Resistor Seri SMD (SUDAH DIANGKAT)"]
-        OUT_MT -.-x|"TERPUTUS DI SINI!\n(Suara Upmix Palsu Dibuang)"| X["❌"]
+    subgraph CUT["5 Pad SMD Diangkat"]
+        X["Jalur Terputus Total\n(Tanpa Tabrakan Bus)"]
     end
 
-    subgraph PICO["Waveshare RP2350-Zero (PC JRiver)"]
-        USB_IN["5.1 Murni 96kHz/24-bit\ndari JRiver Media Center"]
+    subgraph PICO["Waveshare RP2350-Zero"]
+        USB_IN["Aliran I2S 5.1 Murni\n(48 / 96 kHz Audio PC)"]
     end
 
-    subgraph PS["2. IC602: Pulsus PS9850 (Prosesor EQ & PWM 6-Ch)"]
-        IN_PS["Input I2S (SDATA0, SDATA1, SDATA2)\nPemetaan 1-ke-1 Murni (6 Channel)"]
-        BIQUAD["69-Band Hardware Biquad EQ\n(Bass Blast, Natural, Pop, Volume)"]
-        PWM["6-Channel PWM Output ➔ Speaker 5.1"]
-        IN_PS --> BIQUAD --> PWM
+    subgraph PS["2. IC602: Pulsus PS9850"]
+        direction TB
+        IN_PS["Input I2S (SDATA0..2)"] --> BIQUAD["69-Band Biquad EQ"] --> PWM["Output PWM 6-Ch -> 5.1"]
     end
 
-    USB_IN ==>|"Masuk Murni 6-Ch"| IN_PS
-    EQ_CMD ==>|"Hanya Mengatur Kurva EQ & Volume"| BIQUAD
+    OUT_MT -.-x|"Putus Fisik"| CUT
+    USB_IN ==>|"Masuk 6-Ch Diskrit"| IN_PS
+    EQ_CMD ==>|"Kontrol EQ & Volume Saja"| BIQUAD
 ```
 
 1. **Proses *Upmix 2 to 5.1 (`Pro Logic II`)* Berjalan di Dalam `MT1389MH` (`IC501`), Bukan di `PS9850` (`IC602`):**
