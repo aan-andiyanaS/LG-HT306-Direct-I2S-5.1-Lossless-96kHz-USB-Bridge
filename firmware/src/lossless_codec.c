@@ -15,9 +15,13 @@
 #endif
 
 #if !defined(PICO_BUILD) || defined(HT306_ENABLE_EMBEDDED_ENCODER)
-/* Buffer statis di SRAM untuk ZigZag encoding (hanya dikompilasi pada PC host / unit test) */
+/* Buffer statis di SRAM untuk encoding (hanya dikompilasi pada PC host / unit test) */
+static int32_t  s_work[HT306_MAX_SUBFRAME_SAMPLES][HT306_NUM_CHANNELS];
+static int32_t  s_chan_seq[HT306_MAX_SUBFRAME_SAMPLES];
+static int32_t  s_side_seq[HT306_MAX_SUBFRAME_SAMPLES];
 static uint32_t s_zz_buf[HT306_MAX_SUBFRAME_SAMPLES][HT306_NUM_CHANNELS];
 static uint32_t s_zz_cand[4][HT306_MAX_SUBFRAME_SAMPLES];
+static uint32_t s_zz_side[HT306_MAX_SUBFRAME_SAMPLES];
 
 typedef struct {
     uint8_t *buf;
@@ -90,6 +94,25 @@ static inline uint32_t br_get(BitReader_t *br, uint8_t nbits) {
 static inline int32_t sext24(int32_t v) {
     int32_t u = (int32_t)((uint32_t)v & 0x00FFFFFFU);
     return (u ^ 0x00800000) - 0x00800000;
+}
+
+static size_t HT306_RAM_FUNC(verbatim_payload_bytes)(bool is_32bit, uint8_t shift_bits, uint8_t num_frames) {
+    const size_t total_samples = (size_t)num_frames * HT306_NUM_CHANNELS;
+    if (is_32bit) {
+        return total_samples * 4U;
+    }
+    if (num_frames >= 2U) {
+        if (shift_bits >= 14U && (total_samples % 4U) == 0U) {
+            return (total_samples / 4U) * 5U; /* Packed 10-bit: 360 B payload (374 B pkt @ 48 frm) */
+        }
+        if (shift_bits >= 12U && (total_samples % 2U) == 0U) {
+            return (total_samples / 2U) * 3U; /* Packed 12-bit: 432 B payload (446 B pkt @ 48 frm) */
+        }
+        if (shift_bits >= 8U) {
+            return total_samples * 2U;        /* Packed 16-bit: 576 B payload (590 B pkt @ 48 frm) */
+        }
+    }
+    return total_samples * 3U;
 }
 
 static inline int32_t zz_dec(uint32_t z) {
@@ -212,11 +235,79 @@ static inline int32_t predict_by_code(
     return is_32bit ? predict_order4_32(n, p1, p2, p3, p4) : predict_order4_24(n, p1, p2, p3, p4);
 }
 
-HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
+static uint32_t eval_channel_rice(
+    const int32_t *seq,
+    uint8_t num_frames,
+    bool is_32bit,
+    uint8_t max_k,
+    uint8_t escape_bits,
+    uint8_t *out_pred,
+    uint8_t *out_k,
+    uint32_t *out_zz)
+{
+    int32_t s0 = seq[0];
+    uint8_t  best_pred = 0U;
+    uint8_t  best_k    = 0U;
+    uint32_t best_bits = 0xFFFFFFFFU;
+
+    for (uint8_t pred_code = 0U; pred_code < 4U; ++pred_code) {
+        int32_t p1 = s0, p2 = s0, p3 = s0, p4 = s0;
+        uint64_t sum_zz = 0ULL;
+
+        for (uint8_t n = 1U; n < num_frames; ++n) {
+            int32_t s = seq[n];
+            int32_t pred = predict_by_code(pred_code, n, is_32bit, p1, p2, p3, p4);
+            int32_t res = is_32bit ? (int32_t)((uint32_t)s - (uint32_t)pred) : sext24(s - pred);
+            uint32_t zz = zz_enc(res);
+            s_zz_cand[pred_code][n] = zz;
+            if (pred_code != 0U || n >= 3U || num_frames <= 3U) {
+                sum_zz += zz;
+            }
+            p4 = p3;
+            p3 = p2;
+            p2 = p1;
+            p1 = s;
+        }
+
+        uint8_t steady_cnt = (pred_code == 0U && num_frames > 3U)
+                           ? (uint8_t)(num_frames - 3U)
+                           : ((num_frames > 1U) ? (uint8_t)(num_frames - 1U) : 1U);
+        uint8_t cand_k = optimal_rice_k(sum_zz, steady_cnt, max_k);
+        uint32_t cand_bits = 0U;
+
+        for (uint8_t n = 1U; n < num_frames; ++n) {
+            uint8_t k = (pred_code == 0U && n < 3U && cand_k <= 16U)
+                      ? (uint8_t)(cand_k + 6U)
+                      : cand_k;
+            uint32_t q = s_zz_cand[pred_code][n] >> k;
+            if (q < HT306_RICE_ESCAPE_QUOTIENT) {
+                cand_bits += q + 1U + k;
+            } else {
+                cand_bits += (uint32_t)(HT306_RICE_ESCAPE_QUOTIENT + 1U + escape_bits);
+            }
+        }
+
+        if (cand_bits < best_bits) {
+            best_bits = cand_bits;
+            best_pred = pred_code;
+            best_k    = cand_k;
+        }
+    }
+
+    for (uint8_t n = 1U; n < num_frames; ++n) {
+        out_zz[n] = s_zz_cand[best_pred][n];
+    }
+    *out_pred = best_pred;
+    *out_k    = best_k;
+    return best_bits;
+}
+
+HT306_CodecStatus_t ht306_lossless_encode_frame_shifted(
     const int32_t *pcm_in,
     uint8_t num_frames,
     uint8_t sequence,
     uint8_t flags,
+    uint8_t shift_bits_in,
     uint8_t *packet_out,
     size_t packet_out_cap,
     size_t *packet_len_out)
@@ -224,37 +315,37 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
     const size_t hdr_sz = sizeof(HT306_LosslessHeader_t);
     const bool is_32bit = (flags & HT306_FLAG_BITDEPTH_32) != 0U;
     const size_t bytes_per_sample = is_32bit ? 4U : 3U;
-    const size_t anc_sz = HT306_NUM_CHANNELS * bytes_per_sample;
     const uint8_t escape_bits = is_32bit ? HT306_ESCAPE_RAW_BITS_32 : HT306_ESCAPE_RAW_BITS;
     const uint8_t max_k = is_32bit ? 30U : 22U;
 
     if (!pcm_in || !packet_out || !packet_len_out || num_frames == 0U ||
         num_frames > HT306_MAX_SUBFRAME_SAMPLES ||
         (flags & ~HT306_FLAG_SUPPORTED_MASK) != 0U ||
-        (is_32bit && (flags & HT306_FLAG_SHIFT_MASK) != 0U)) {
+        shift_bits_in > 15U ||
+        (is_32bit && (shift_bits_in > 0U || (flags & HT306_FLAG_SHIFT_MASK) != 0U))) {
         return HT306_CODEC_ERR_INVALID_ARG;
     }
-    if (packet_out_cap < (hdr_sz + anc_sz)) {
+    if (packet_out_cap < hdr_sz) {
         return HT306_CODEC_ERR_BUFFER_TOO_SMALL;
     }
 
-    uint8_t shift_code = (uint8_t)((flags & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
+    uint8_t shift_bits = shift_bits_in;
     bool use_verbatim = (flags & HT306_FLAG_VERBATIM_RAW) != 0U;
 
-    if (!is_32bit && shift_code == 0U && !use_verbatim) {
+    if (!is_32bit && shift_bits == 0U && !use_verbatim) {
         uint32_t all_or = 0U;
         const size_t total_samples = (size_t)num_frames * HT306_NUM_CHANNELS;
         for (size_t i = 0U; i < total_samples; ++i) {
             all_or |= ((uint32_t)pcm_in[i] & 0x00FFFFFFU);
         }
         if (all_or != 0U && (all_or & 0xFFU) == 0U) {
-            shift_code = 4U; /* 16-in-24 bit-exact wasted-bits removal */
+            shift_bits = 8U; /* 16-in-24 bit-exact wasted-bits removal */
         }
     }
 
-    const uint8_t shift_bits = (uint8_t)(shift_code * 2U);
-    const size_t bytes_per_verbatim = is_32bit ? 4U : ((shift_bits >= 8U && num_frames >= 2U) ? 2U : 3U);
-    const size_t raw_payload_len = (size_t)num_frames * HT306_NUM_CHANNELS * bytes_per_verbatim;
+    const uint8_t shift_code = (uint8_t)(shift_bits >> 1U);
+    const uint8_t fine_shift = (uint8_t)(shift_bits & 1U);
+    const size_t raw_payload_len = verbatim_payload_bytes(is_32bit, shift_bits, num_frames);
 
     HT306_LosslessHeader_t hdr;
     memset(&hdr, 0, sizeof(hdr));
@@ -268,76 +359,97 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
     size_t total_payload = 0U;
 
     if (!use_verbatim) {
-        for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-            int32_t s0 = is_32bit ? pcm_in[ch] : shift_sample_24(pcm_in[ch], shift_bits);
-            uint32_t u0 = (uint32_t)s0;
-            if (is_32bit) {
-                payload[ch * 4U + 0U] = (uint8_t)(u0 & 0xFFU);
-                payload[ch * 4U + 1U] = (uint8_t)((u0 >> 8U) & 0xFFU);
-                payload[ch * 4U + 2U] = (uint8_t)((u0 >> 16U) & 0xFFU);
-                payload[ch * 4U + 3U] = (uint8_t)((u0 >> 24U) & 0xFFU);
+        bool is_silent[HT306_NUM_CHANNELS];
+        int32_t anc_val[HT306_NUM_CHANNELS];
+        uint32_t indep_bits[HT306_NUM_CHANNELS];
+
+        for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+            bool all_zero = true;
+            for (uint8_t n = 0U; n < num_frames; ++n) {
+                int32_t raw_s = pcm_in[(size_t)n * HT306_NUM_CHANNELS + ch];
+                int32_t sv = is_32bit ? raw_s : shift_sample_24(raw_s, shift_bits);
+                s_work[n][ch] = sv;
+                s_chan_seq[n] = sv;
+                if (sv != 0) {
+                    all_zero = false;
+                }
+            }
+            is_silent[ch] = all_zero;
+            anc_val[ch] = s_chan_seq[0];
+            indep_bits[ch] = 0U;
+            if (all_zero) {
+                hdr.rice_k[ch] = HT306_RICE_SILENT_CH;
             } else {
-                payload[ch * 3U + 0U] = (uint8_t)(u0 & 0xFFU);
-                payload[ch * 3U + 1U] = (uint8_t)((u0 >> 8U) & 0xFFU);
-                payload[ch * 3U + 2U] = (uint8_t)((u0 >> 16U) & 0xFFU);
-            }
-
-            uint8_t  best_pred = 0U;
-            uint8_t  best_k    = 0U;
-            uint32_t best_bits = 0xFFFFFFFFU;
-
-            for (uint8_t pred_code = 0U; pred_code < 4U; ++pred_code) {
-                int32_t p1 = s0, p2 = s0, p3 = s0, p4 = s0;
-                uint64_t sum_zz = 0ULL;
-
+                uint8_t pred = 0U, k = 0U;
+                uint32_t zz_tmp[HT306_MAX_SUBFRAME_SAMPLES];
+                indep_bits[ch] = eval_channel_rice(s_chan_seq, num_frames, is_32bit, max_k, escape_bits, &pred, &k, zz_tmp);
                 for (uint8_t n = 1U; n < num_frames; ++n) {
-                    int32_t raw_s = pcm_in[(size_t)n * HT306_NUM_CHANNELS + ch];
-                    int32_t s = is_32bit ? raw_s : shift_sample_24(raw_s, shift_bits);
-                    int32_t pred = predict_by_code(pred_code, n, is_32bit, p1, p2, p3, p4);
-                    int32_t res = is_32bit ? (int32_t)((uint32_t)s - (uint32_t)pred) : sext24(s - pred);
-                    uint32_t zz = zz_enc(res);
-                    s_zz_cand[pred_code][n] = zz;
-                    if (pred_code != 0U || n >= 3U || num_frames <= 3U) {
-                        sum_zz += zz;
-                    }
-                    p4 = p3;
-                    p3 = p2;
-                    p2 = p1;
-                    p1 = s;
+                    s_zz_buf[n][ch] = zz_tmp[n];
                 }
-
-                uint8_t steady_cnt = (pred_code == 0U && num_frames > 3U)
-                                   ? (uint8_t)(num_frames - 3U)
-                                   : ((num_frames > 1U) ? (uint8_t)(num_frames - 1U) : 1U);
-                uint8_t cand_k = optimal_rice_k(sum_zz, steady_cnt, max_k);
-                uint32_t cand_bits = 0U;
-
-                for (uint8_t n = 1U; n < num_frames; ++n) {
-                    uint8_t k = (pred_code == 0U && n < 3U && cand_k <= 16U)
-                              ? (uint8_t)(cand_k + 6U)
-                              : cand_k;
-                    uint32_t q = s_zz_cand[pred_code][n] >> k;
-                    if (q < HT306_RICE_ESCAPE_QUOTIENT) {
-                        cand_bits += q + 1U + k;
-                    } else {
-                        cand_bits += (uint32_t)(HT306_RICE_ESCAPE_QUOTIENT + 1U + escape_bits);
-                    }
-                }
-
-                if (cand_bits < best_bits) {
-                    best_bits = cand_bits;
-                    best_pred = pred_code;
-                    best_k    = cand_k;
-                }
+                hdr.rice_k[ch] = (uint8_t)((pred << HT306_PRED_ORDER_SHIFT) | (k & HT306_RICE_K_MASK));
             }
-
-            for (uint8_t n = 1U; n < num_frames; ++n) {
-                s_zz_buf[n][ch] = s_zz_cand[best_pred][n];
-            }
-            hdr.rice_k[ch] = (uint8_t)((best_pred << HT306_PRED_ORDER_SHIFT) | (best_k & HT306_RICE_K_MASK));
         }
 
-        size_t avail_cap = packet_out_cap - hdr_sz - anc_sz;
+        if (!is_32bit) {
+            const uint8_t pairs[2][3] = {
+                { 0U, 1U, HT306_RICE_SIDE_FRONT_BIT },
+                { 4U, 5U, HT306_RICE_SIDE_SURR_BIT  }
+            };
+            for (uint8_t p = 0U; p < 2U; ++p) {
+                uint8_t l_ch = pairs[p][0];
+                uint8_t r_ch = pairs[p][1];
+                uint8_t s_bit = pairs[p][2];
+                if (!is_silent[l_ch] && !is_silent[r_ch]) {
+                    bool side_zero = true;
+                    for (uint8_t n = 0U; n < num_frames; ++n) {
+                        int32_t diff = sext24((int32_t)((uint32_t)s_work[n][r_ch] - (uint32_t)s_work[n][l_ch]));
+                        s_side_seq[n] = diff;
+                        if (diff != 0) {
+                            side_zero = false;
+                        }
+                    }
+                    if (side_zero) {
+                        is_silent[r_ch] = true;
+                        hdr.rice_k[r_ch] = (uint8_t)(HT306_RICE_SILENT_CH | s_bit);
+                    } else {
+                        uint8_t sp = 0U, sk = 0U;
+                        uint32_t side_bits = eval_channel_rice(
+                            s_side_seq, num_frames, false, max_k, escape_bits, &sp, &sk, s_zz_side
+                        );
+                        if (side_bits < indep_bits[r_ch]) {
+                            anc_val[r_ch] = s_side_seq[0];
+                            for (uint8_t n = 1U; n < num_frames; ++n) {
+                                s_zz_buf[n][r_ch] = s_zz_side[n];
+                            }
+                            hdr.rice_k[r_ch] = (uint8_t)(s_bit | (sp << HT306_PRED_ORDER_SHIFT) | (sk & HT306_RICE_K_MASK));
+                        }
+                    }
+                }
+            }
+            if (fine_shift != 0U) {
+                hdr.rice_k[0] |= HT306_RICE_FINE_SHIFT_BIT;
+            }
+        }
+
+        size_t anc_sz = 0U;
+        for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+            if (is_silent[ch]) {
+                continue;
+            }
+            if ((hdr_sz + anc_sz + bytes_per_sample) > packet_out_cap) {
+                return HT306_CODEC_ERR_BUFFER_TOO_SMALL;
+            }
+            uint32_t u0 = (uint32_t)anc_val[ch];
+            payload[anc_sz + 0U] = (uint8_t)(u0 & 0xFFU);
+            payload[anc_sz + 1U] = (uint8_t)((u0 >> 8U) & 0xFFU);
+            payload[anc_sz + 2U] = (uint8_t)((u0 >> 16U) & 0xFFU);
+            if (is_32bit) {
+                payload[anc_sz + 3U] = (uint8_t)((u0 >> 24U) & 0xFFU);
+            }
+            anc_sz += bytes_per_sample;
+        }
+
+        size_t avail_cap = (packet_out_cap > (hdr_sz + anc_sz)) ? (packet_out_cap - hdr_sz - anc_sz) : 0U;
         size_t max_rice_payload = (raw_payload_len > anc_sz) ? (raw_payload_len - anc_sz) : 0U;
         BitWriter_t bw = {
             .buf = payload + anc_sz,
@@ -348,7 +460,10 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
             .overflow = false
         };
         for (uint8_t n = 1U; n < num_frames && !bw.overflow; ++n) {
-            for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
+            for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+                if (is_silent[ch]) {
+                    continue;
+                }
                 uint8_t base_k = hdr.rice_k[ch] & HT306_RICE_K_MASK;
                 uint8_t pred_code = (hdr.rice_k[ch] & HT306_PRED_ORDER_MASK) >> HT306_PRED_ORDER_SHIFT;
                 uint8_t k = (pred_code == 0U && n < 3U && base_k <= 16U) ? (uint8_t)(base_k + 6U) : base_k;
@@ -386,19 +501,54 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
                               HT306_FLAG_ENCODE_SHIFT(shift_code) |
                               HT306_FLAG_VERBATIM_RAW);
         memset(hdr.rice_k, 0, sizeof(hdr.rice_k));
+        if (!is_32bit && fine_shift != 0U) {
+            hdr.rice_k[0] = HT306_RICE_FINE_SHIFT_BIT;
+        }
 
+        const size_t total_samples = (size_t)num_frames * HT306_NUM_CHANNELS;
         size_t off = 0U;
-        for (uint8_t n = 0U; n < num_frames; ++n) {
-            const int32_t *row = &pcm_in[(size_t)n * HT306_NUM_CHANNELS];
-            for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-                uint32_t u = is_32bit ? (uint32_t)row[ch] : (uint32_t)shift_sample_24(row[ch], shift_bits);
-                payload[off++] = (uint8_t)(u & 0xFFU);
-                payload[off++] = (uint8_t)((u >> 8U) & 0xFFU);
-                if (bytes_per_verbatim >= 3U) {
-                    payload[off++] = (uint8_t)((u >> 16U) & 0xFFU);
-                }
-                if (bytes_per_verbatim == 4U) {
-                    payload[off++] = (uint8_t)((u >> 24U) & 0xFFU);
+        if (!is_32bit && num_frames >= 2U && shift_bits >= 14U && (total_samples % 4U) == 0U) {
+            /* Packed 10-bit (4 sampel -> 5 byte = 374 B total @ 48 frm; untuk shift 14 & 15) */
+            for (size_t i = 0U; i < total_samples; i += 4U) {
+                uint32_t u0 = (uint32_t)shift_sample_24(pcm_in[i + 0U], shift_bits) & 0x3FFU;
+                uint32_t u1 = (uint32_t)shift_sample_24(pcm_in[i + 1U], shift_bits) & 0x3FFU;
+                uint32_t u2 = (uint32_t)shift_sample_24(pcm_in[i + 2U], shift_bits) & 0x3FFU;
+                uint32_t u3 = (uint32_t)shift_sample_24(pcm_in[i + 3U], shift_bits) & 0x3FFU;
+                uint64_t acc = (uint64_t)u0
+                             | ((uint64_t)u1 << 10U)
+                             | ((uint64_t)u2 << 20U)
+                             | ((uint64_t)u3 << 30U);
+                payload[off + 0U] = (uint8_t)(acc & 0xFFU);
+                payload[off + 1U] = (uint8_t)((acc >> 8U) & 0xFFU);
+                payload[off + 2U] = (uint8_t)((acc >> 16U) & 0xFFU);
+                payload[off + 3U] = (uint8_t)((acc >> 24U) & 0xFFU);
+                payload[off + 4U] = (uint8_t)((acc >> 32U) & 0xFFU);
+                off += 5U;
+            }
+        } else if (!is_32bit && num_frames >= 2U && shift_bits >= 12U && (total_samples % 2U) == 0U) {
+            /* Packed 12-bit (2 sampel -> 3 byte = 446 B total @ 48 frm; untuk shift 12 & 13) */
+            for (size_t i = 0U; i < total_samples; i += 2U) {
+                uint32_t a = (uint32_t)shift_sample_24(pcm_in[i + 0U], shift_bits) & 0xFFFU;
+                uint32_t b = (uint32_t)shift_sample_24(pcm_in[i + 1U], shift_bits) & 0xFFFU;
+                payload[off + 0U] = (uint8_t)(a & 0xFFU);
+                payload[off + 1U] = (uint8_t)(((a >> 8U) & 0x0FU) | ((b & 0x0FU) << 4U));
+                payload[off + 2U] = (uint8_t)((b >> 4U) & 0xFFU);
+                off += 3U;
+            }
+        } else {
+            const size_t bytes_per_verbatim = is_32bit ? 4U : ((shift_bits >= 8U && num_frames >= 2U) ? 2U : 3U);
+            for (uint8_t n = 0U; n < num_frames; ++n) {
+                const int32_t *row = &pcm_in[(size_t)n * HT306_NUM_CHANNELS];
+                for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
+                    uint32_t u = is_32bit ? (uint32_t)row[ch] : (uint32_t)shift_sample_24(row[ch], shift_bits);
+                    payload[off++] = (uint8_t)(u & 0xFFU);
+                    payload[off++] = (uint8_t)((u >> 8U) & 0xFFU);
+                    if (bytes_per_verbatim >= 3U) {
+                        payload[off++] = (uint8_t)((u >> 16U) & 0xFFU);
+                    }
+                    if (bytes_per_verbatim == 4U) {
+                        payload[off++] = (uint8_t)((u >> 24U) & 0xFFU);
+                    }
                 }
             }
         }
@@ -416,6 +566,28 @@ HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
 
     *packet_len_out = hdr.packet_len;
     return HT306_CODEC_OK;
+}
+
+HT306_CodecStatus_t ht306_lossless_encode_frame_flags(
+    const int32_t *pcm_in,
+    uint8_t num_frames,
+    uint8_t sequence,
+    uint8_t flags,
+    uint8_t *packet_out,
+    size_t packet_out_cap,
+    size_t *packet_len_out)
+{
+    uint8_t shift_code = (uint8_t)((flags & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
+    return ht306_lossless_encode_frame_shifted(
+        pcm_in,
+        num_frames,
+        sequence,
+        flags,
+        (uint8_t)(shift_code * 2U),
+        packet_out,
+        packet_out_cap,
+        packet_len_out
+    );
 }
 
 HT306_CodecStatus_t ht306_lossless_encode_frame(
@@ -540,52 +712,107 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
     if (is_32bit && (hdr.flags & HT306_FLAG_SHIFT_MASK) != 0U) {
         return HT306_CODEC_ERR_CORRUPT_STREAM;
     }
+    if ((hdr.rice_k[2] & 0x80U) != 0U || (hdr.rice_k[3] & 0x80U) != 0U || (hdr.rice_k[4] & 0x80U) != 0U) {
+        return HT306_CODEC_ERR_CORRUPT_STREAM;
+    }
+    if (is_32bit && (((hdr.rice_k[0] | hdr.rice_k[1] | hdr.rice_k[5]) & 0x80U) != 0U)) {
+        return HT306_CODEC_ERR_CORRUPT_STREAM;
+    }
 
     const uint8_t shift_code = (uint8_t)((hdr.flags & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
-    const uint8_t shift_bits = (uint8_t)(shift_code * 2U);
+    const uint8_t fine_shift = (!is_32bit && (hdr.rice_k[0] & HT306_RICE_FINE_SHIFT_BIT) != 0U) ? 1U : 0U;
+    const uint8_t shift_bits = (uint8_t)((shift_code * 2U) + fine_shift);
     const uint8_t i2s_shift = is_32bit ? 0U : (uint8_t)(8U + shift_bits);
     const bool is_verbatim = (hdr.flags & HT306_FLAG_VERBATIM_RAW) != 0U;
     const size_t bytes_per_sample = is_32bit ? 4U : 3U;
 
     if (is_verbatim) {
-        const size_t bytes_per_verbatim = is_32bit ? 4U : ((shift_bits >= 8U && hdr.num_frames >= 2U) ? 2U : 3U);
-        const size_t expected_payload = (size_t)hdr.num_frames * HT306_NUM_CHANNELS * bytes_per_verbatim;
+        if ((hdr.rice_k[0] & 0x7FU) != 0U ||
+            hdr.rice_k[1] != 0U || hdr.rice_k[2] != 0U ||
+            hdr.rice_k[3] != 0U || hdr.rice_k[4] != 0U || hdr.rice_k[5] != 0U) {
+            return HT306_CODEC_ERR_CORRUPT_STREAM;
+        }
+        const size_t total_samples = (size_t)hdr.num_frames * HT306_NUM_CHANNELS;
+        const size_t expected_payload = verbatim_payload_bytes(is_32bit, shift_bits, hdr.num_frames);
         if (payload_len != expected_payload) {
             return HT306_CODEC_ERR_CORRUPT_STREAM;
         }
 
         size_t off = 0U;
-        for (uint8_t n = 0U; n < hdr.num_frames; ++n) {
-            size_t base = (size_t)n * HT306_NUM_CHANNELS;
-            for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-                int32_t s;
-                if (is_32bit) {
-                    uint32_t u32 = (uint32_t)payload[off]
-                                 | ((uint32_t)payload[off + 1U] << 8U)
-                                 | ((uint32_t)payload[off + 2U] << 16U)
-                                 | ((uint32_t)payload[off + 3U] << 24U);
-                    off += 4U;
-                    s = (int32_t)u32;
-                } else if (bytes_per_verbatim == 2U) {
-                    int16_t v16 = (int16_t)(uint16_t)((uint32_t)payload[off] | ((uint32_t)payload[off + 1U] << 8U));
-                    off += 2U;
-                    s = sext24((int32_t)((uint32_t)(int32_t)v16 << shift_bits));
-                } else {
-                    uint32_t u24 = (uint32_t)payload[off]
-                                 | ((uint32_t)payload[off + 1U] << 8U)
-                                 | ((uint32_t)payload[off + 2U] << 16U);
-                    off += 3U;
-                    s = sext24((int32_t)u24);
-                    if (shift_bits > 0U) {
-                        s = sext24((int32_t)((uint32_t)s << shift_bits));
+        if (!is_32bit && hdr.num_frames >= 2U && shift_bits >= 14U && (total_samples % 4U) == 0U) {
+            for (size_t i = 0U; i < total_samples; i += 4U) {
+                uint64_t acc = (uint64_t)payload[off + 0U]
+                             | ((uint64_t)payload[off + 1U] << 8U)
+                             | ((uint64_t)payload[off + 2U] << 16U)
+                             | ((uint64_t)payload[off + 3U] << 24U)
+                             | ((uint64_t)payload[off + 4U] << 32U);
+                off += 5U;
+                for (size_t k = 0U; k < 4U; ++k) {
+                    uint32_t v10 = (uint32_t)((acc >> (10U * k)) & 0x3FFU);
+                    int32_t q10 = (int32_t)((v10 ^ 0x200U) - 0x200U);
+                    int32_t s = sext24((int32_t)((uint32_t)q10 << shift_bits));
+                    if (pcm24_out) {
+                        pcm24_out[i + k] = s;
+                    }
+                    if (i2s32_msb_out) {
+                        i2s32_msb_out[i + k] = (int32_t)((uint32_t)s << 8U);
                     }
                 }
-
-                if (pcm24_out) {
-                    pcm24_out[base + ch] = is_32bit ? (int32_t)(s >> 8) : s;
+            }
+        } else if (!is_32bit && hdr.num_frames >= 2U && shift_bits >= 12U && (total_samples % 2U) == 0U) {
+            for (size_t i = 0U; i < total_samples; i += 2U) {
+                uint32_t b0 = (uint32_t)payload[off + 0U];
+                uint32_t b1 = (uint32_t)payload[off + 1U];
+                uint32_t b2 = (uint32_t)payload[off + 2U];
+                off += 3U;
+                uint32_t v0 = b0 | ((b1 & 0x0FU) << 8U);
+                uint32_t v1 = (b1 >> 4U) | (b2 << 4U);
+                uint32_t vals[2] = { v0, v1 };
+                for (size_t k = 0U; k < 2U; ++k) {
+                    int32_t q12 = (int32_t)((vals[k] ^ 0x800U) - 0x800U);
+                    int32_t s = sext24((int32_t)((uint32_t)q12 << shift_bits));
+                    if (pcm24_out) {
+                        pcm24_out[i + k] = s;
+                    }
+                    if (i2s32_msb_out) {
+                        i2s32_msb_out[i + k] = (int32_t)((uint32_t)s << 8U);
+                    }
                 }
-                if (i2s32_msb_out) {
-                    i2s32_msb_out[base + ch] = is_32bit ? s : (int32_t)((uint32_t)s << 8U);
+            }
+        } else {
+            const size_t bytes_per_verbatim = is_32bit ? 4U : ((shift_bits >= 8U && hdr.num_frames >= 2U) ? 2U : 3U);
+            for (uint8_t n = 0U; n < hdr.num_frames; ++n) {
+                size_t base = (size_t)n * HT306_NUM_CHANNELS;
+                for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
+                    int32_t s;
+                    if (is_32bit) {
+                        uint32_t u32 = (uint32_t)payload[off]
+                                     | ((uint32_t)payload[off + 1U] << 8U)
+                                     | ((uint32_t)payload[off + 2U] << 16U)
+                                     | ((uint32_t)payload[off + 3U] << 24U);
+                        off += 4U;
+                        s = (int32_t)u32;
+                    } else if (bytes_per_verbatim == 2U) {
+                        int16_t v16 = (int16_t)(uint16_t)((uint32_t)payload[off] | ((uint32_t)payload[off + 1U] << 8U));
+                        off += 2U;
+                        s = sext24((int32_t)((uint32_t)(int32_t)v16 << shift_bits));
+                    } else {
+                        uint32_t u24 = (uint32_t)payload[off]
+                                     | ((uint32_t)payload[off + 1U] << 8U)
+                                     | ((uint32_t)payload[off + 2U] << 16U);
+                        off += 3U;
+                        s = sext24((int32_t)u24);
+                        if (shift_bits > 0U) {
+                            s = sext24((int32_t)((uint32_t)s << shift_bits));
+                        }
+                    }
+
+                    if (pcm24_out) {
+                        pcm24_out[base + ch] = is_32bit ? (int32_t)(s >> 8) : s;
+                    }
+                    if (i2s32_msb_out) {
+                        i2s32_msb_out[base + ch] = is_32bit ? s : (int32_t)((uint32_t)s << 8U);
+                    }
                 }
             }
         }
@@ -596,44 +823,71 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
         return HT306_CODEC_OK;
     }
 
-    const size_t anc_sz = HT306_NUM_CHANNELS * bytes_per_sample;
     const uint8_t escape_bits = is_32bit ? HT306_ESCAPE_RAW_BITS_32 : HT306_ESCAPE_RAW_BITS;
     const uint8_t max_k = is_32bit ? 30U : 22U;
+    const bool side_front = (!is_32bit && (hdr.rice_k[1] & HT306_RICE_SIDE_FRONT_BIT) != 0U);
+    const bool side_surr  = (!is_32bit && (hdr.rice_k[5] & HT306_RICE_SIDE_SURR_BIT) != 0U);
 
+    bool is_silent[HT306_NUM_CHANNELS];
+    uint8_t base_k[HT306_NUM_CHANNELS];
+    uint8_t pred_code[HT306_NUM_CHANNELS];
+    size_t active_ch = 0U;
+    for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+        uint8_t rk7 = (uint8_t)(hdr.rice_k[ch] & 0x7FU);
+        if (rk7 == HT306_RICE_SILENT_CH) {
+            is_silent[ch] = true;
+            base_k[ch] = 0U;
+            pred_code[ch] = 0U;
+        } else {
+            is_silent[ch] = false;
+            base_k[ch] = rk7 & HT306_RICE_K_MASK;
+            pred_code[ch] = (rk7 & HT306_PRED_ORDER_MASK) >> HT306_PRED_ORDER_SHIFT;
+            if (base_k[ch] > max_k) {
+                return HT306_CODEC_ERR_CORRUPT_STREAM;
+            }
+            active_ch++;
+        }
+    }
+
+    const size_t anc_sz = active_ch * bytes_per_sample;
     if (payload_len < anc_sz) {
         return HT306_CODEC_ERR_CORRUPT_STREAM;
     }
 
-    uint8_t base_k[HT306_NUM_CHANNELS];
-    uint8_t pred_code[HT306_NUM_CHANNELS];
-    for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-        if ((hdr.rice_k[ch] & 0x80U) != 0U) {
-            return HT306_CODEC_ERR_CORRUPT_STREAM;
-        }
-        base_k[ch] = hdr.rice_k[ch] & HT306_RICE_K_MASK;
-        pred_code[ch] = (hdr.rice_k[ch] & HT306_PRED_ORDER_MASK) >> HT306_PRED_ORDER_SHIFT;
-        if (base_k[ch] > max_k) {
-            return HT306_CODEC_ERR_CORRUPT_STREAM;
-        }
-    }
-
     int32_t p1[HT306_NUM_CHANNELS], p2[HT306_NUM_CHANNELS], p3[HT306_NUM_CHANNELS], p4[HT306_NUM_CHANNELS];
-    for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-        int32_t s0;
-        if (is_32bit) {
-            uint32_t u32 = (uint32_t)payload[ch * 4U]
-                         | ((uint32_t)payload[ch * 4U + 1U] << 8U)
-                         | ((uint32_t)payload[ch * 4U + 2U] << 16U)
-                         | ((uint32_t)payload[ch * 4U + 3U] << 24U);
-            s0 = (int32_t)u32;
-        } else {
-            uint32_t u24 = (uint32_t)payload[ch * 3U]
-                         | ((uint32_t)payload[ch * 3U + 1U] << 8U)
-                         | ((uint32_t)payload[ch * 3U + 2U] << 16U);
-            s0 = sext24((int32_t)u24);
+    size_t anc_off = 0U;
+    int32_t fl_cur = 0;
+    int32_t sl_cur = 0;
+    for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+        int32_t s_raw = 0;
+        if (!is_silent[ch]) {
+            if (is_32bit) {
+                uint32_t u32 = (uint32_t)payload[anc_off]
+                             | ((uint32_t)payload[anc_off + 1U] << 8U)
+                             | ((uint32_t)payload[anc_off + 2U] << 16U)
+                             | ((uint32_t)payload[anc_off + 3U] << 24U);
+                s_raw = (int32_t)u32;
+            } else {
+                uint32_t u24 = (uint32_t)payload[anc_off]
+                             | ((uint32_t)payload[anc_off + 1U] << 8U)
+                             | ((uint32_t)payload[anc_off + 2U] << 16U);
+                s_raw = sext24((int32_t)u24);
+            }
+            anc_off += bytes_per_sample;
         }
-        p1[ch] = p2[ch] = p3[ch] = p4[ch] = s0;
-        store_decoded_sample(s0, is_32bit, shift_bits, i2s_shift, ch, pcm24_out, i2s32_msb_out);
+        p1[ch] = p2[ch] = p3[ch] = p4[ch] = s_raw;
+
+        int32_t s_out = s_raw;
+        if (ch == 0U) {
+            fl_cur = s_raw;
+        } else if (ch == 1U && side_front) {
+            s_out = sext24((int32_t)((uint32_t)fl_cur + (uint32_t)s_raw));
+        } else if (ch == 4U) {
+            sl_cur = s_raw;
+        } else if (ch == 5U && side_surr) {
+            s_out = sext24((int32_t)((uint32_t)sl_cur + (uint32_t)s_raw));
+        }
+        store_decoded_sample(s_out, is_32bit, shift_bits, i2s_shift, ch, pcm24_out, i2s32_msb_out);
     }
 
     BitReader_t br = {
@@ -647,64 +901,90 @@ HT306_CodecStatus_t HT306_RAM_FUNC(ht306_lossless_decode_frame_ex)(
     const uint8_t warmup_end = (hdr.num_frames < 4U) ? hdr.num_frames : 4U;
     for (uint8_t n = 1U; n < warmup_end; ++n) {
         size_t base = (size_t)n * HT306_NUM_CHANNELS;
-        for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-            uint8_t k = (pred_code[ch] == 0U && n < 3U && base_k[ch] <= 16U)
-                      ? (uint8_t)(base_k[ch] + 6U)
-                      : base_k[ch];
-            uint32_t zz = 0U;
-            if (!decode_rice_sample(&br, k, escape_bits, &zz)) {
-                return HT306_CODEC_ERR_CORRUPT_STREAM;
+        for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+            int32_t s_raw = 0;
+            if (!is_silent[ch]) {
+                uint8_t k = (pred_code[ch] == 0U && n < 3U && base_k[ch] <= 16U)
+                          ? (uint8_t)(base_k[ch] + 6U)
+                          : base_k[ch];
+                uint32_t zz = 0U;
+                if (!decode_rice_sample(&br, k, escape_bits, &zz)) {
+                    return HT306_CODEC_ERR_CORRUPT_STREAM;
+                }
+
+                uint32_t upred;
+                if (pred_code[ch] == 1U) {
+                    upred = (uint32_t)p1[ch];
+                } else if (pred_code[ch] == 2U) {
+                    upred = (n == 1U) ? (uint32_t)p1[ch] : ((2U * (uint32_t)p1[ch]) - (uint32_t)p2[ch]);
+                } else if (pred_code[ch] == 3U) {
+                    upred = 0U;
+                } else {
+                    upred = (uint32_t)predict_order4_32(n, p1[ch], p2[ch], p3[ch], p4[ch]);
+                }
+
+                uint32_t sum = upred + (uint32_t)zz_dec(zz);
+                s_raw = is_32bit ? (int32_t)sum : sext24((int32_t)sum);
+                p4[ch] = p3[ch];
+                p3[ch] = p2[ch];
+                p2[ch] = p1[ch];
+                p1[ch] = s_raw;
             }
 
-            uint32_t upred;
-            if (pred_code[ch] == 1U) {
-                upred = (uint32_t)p1[ch];
-            } else if (pred_code[ch] == 2U) {
-                upred = (n == 1U) ? (uint32_t)p1[ch] : ((2U * (uint32_t)p1[ch]) - (uint32_t)p2[ch]);
-            } else if (pred_code[ch] == 3U) {
-                upred = 0U;
-            } else {
-                upred = (uint32_t)predict_order4_32(n, p1[ch], p2[ch], p3[ch], p4[ch]);
+            int32_t s_out = s_raw;
+            if (ch == 0U) {
+                fl_cur = s_raw;
+            } else if (ch == 1U && side_front) {
+                s_out = sext24((int32_t)((uint32_t)fl_cur + (uint32_t)s_raw));
+            } else if (ch == 4U) {
+                sl_cur = s_raw;
+            } else if (ch == 5U && side_surr) {
+                s_out = sext24((int32_t)((uint32_t)sl_cur + (uint32_t)s_raw));
             }
-
-            uint32_t sum = upred + (uint32_t)zz_dec(zz);
-            int32_t s = is_32bit ? (int32_t)sum : sext24((int32_t)sum);
-            p4[ch] = p3[ch];
-            p3[ch] = p2[ch];
-            p2[ch] = p1[ch];
-            p1[ch] = s;
-
-            store_decoded_sample(s, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
+            store_decoded_sample(s_out, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
         }
     }
 
     for (uint8_t n = 4U; n < hdr.num_frames; ++n) {
         size_t base = (size_t)n * HT306_NUM_CHANNELS;
-        for (uint8_t ch = 0; ch < HT306_NUM_CHANNELS; ++ch) {
-            uint32_t zz = 0U;
-            if (!decode_rice_sample(&br, base_k[ch], escape_bits, &zz)) {
-                return HT306_CODEC_ERR_CORRUPT_STREAM;
+        for (uint8_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+            int32_t s_raw = 0;
+            if (!is_silent[ch]) {
+                uint32_t zz = 0U;
+                if (!decode_rice_sample(&br, base_k[ch], escape_bits, &zz)) {
+                    return HT306_CODEC_ERR_CORRUPT_STREAM;
+                }
+
+                uint32_t upred;
+                if (pred_code[ch] == 1U) {
+                    upred = (uint32_t)p1[ch];
+                } else if (pred_code[ch] == 2U) {
+                    upred = (2U * (uint32_t)p1[ch]) - (uint32_t)p2[ch];
+                } else if (pred_code[ch] == 3U) {
+                    upred = 0U;
+                } else {
+                    upred = predict_order4_steady_u32(p1[ch], p2[ch], p3[ch], p4[ch]);
+                }
+
+                uint32_t sum = upred + (uint32_t)zz_dec(zz);
+                s_raw = is_32bit ? (int32_t)sum : sext24((int32_t)sum);
+                p4[ch] = p3[ch];
+                p3[ch] = p2[ch];
+                p2[ch] = p1[ch];
+                p1[ch] = s_raw;
             }
 
-            uint32_t upred;
-            if (pred_code[ch] == 1U) {
-                upred = (uint32_t)p1[ch];
-            } else if (pred_code[ch] == 2U) {
-                upred = (2U * (uint32_t)p1[ch]) - (uint32_t)p2[ch];
-            } else if (pred_code[ch] == 3U) {
-                upred = 0U;
-            } else {
-                upred = predict_order4_steady_u32(p1[ch], p2[ch], p3[ch], p4[ch]);
+            int32_t s_out = s_raw;
+            if (ch == 0U) {
+                fl_cur = s_raw;
+            } else if (ch == 1U && side_front) {
+                s_out = sext24((int32_t)((uint32_t)fl_cur + (uint32_t)s_raw));
+            } else if (ch == 4U) {
+                sl_cur = s_raw;
+            } else if (ch == 5U && side_surr) {
+                s_out = sext24((int32_t)((uint32_t)sl_cur + (uint32_t)s_raw));
             }
-
-            uint32_t sum = upred + (uint32_t)zz_dec(zz);
-            int32_t s = is_32bit ? (int32_t)sum : sext24((int32_t)sum);
-            p4[ch] = p3[ch];
-            p3[ch] = p2[ch];
-            p2[ch] = p1[ch];
-            p1[ch] = s;
-
-            store_decoded_sample(s, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
+            store_decoded_sample(s_out, is_32bit, shift_bits, i2s_shift, base + ch, pcm24_out, i2s32_msb_out);
         }
     }
 

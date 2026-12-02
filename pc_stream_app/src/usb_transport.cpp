@@ -79,7 +79,9 @@ bool UsbTransport::CancelAndDrainAsyncTxLocked() {
     m_fb_queued_blocks = 0;
     m_fb_ring_capacity = 0;
     m_fb_flags = 0;
-    m_fb_last_rx_ms = 0;
+    m_fb_last_rx_ms.store(0ULL, std::memory_order_release);
+    m_last_tx_stall_ms.store(0ULL, std::memory_order_release);
+    m_tx_wait_debt_us = 0;
     m_tx_next_slot = 0;
     return all_drained;
 }
@@ -99,6 +101,7 @@ void UsbTransport::CloseWinUsbHandlesLocked() {
 
 UsbTransport::UsbTransport(AppState& state)
     : m_state(state) {
+    QueryPerformanceFrequency(&m_qpc_freq);
     m_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     m_rx_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     for (auto& slot : m_tx_slots) {
@@ -486,8 +489,51 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
     std::string lower_line = line;
     std::transform(lower_line.begin(), lower_line.end(), lower_line.begin(), SafeToLower);
 
+    auto extract_uint_after = [&](const char* tag, uint32_t& out_val) -> bool {
+        const size_t tag_len = std::strlen(tag);
+        size_t search_from = 0;
+        while (search_from < lower_line.size()) {
+            size_t p = lower_line.find(tag, search_from);
+            if (p == std::string::npos) return false;
+            const bool valid_boundary = (p == 0) ||
+                std::isspace(static_cast<unsigned char>(lower_line[p - 1])) ||
+                lower_line[p - 1] == '|' || lower_line[p - 1] == '[' ||
+                lower_line[p - 1] == ',' || lower_line[p - 1] == '(';
+            if (!valid_boundary) {
+                search_from = p + 1;
+                continue;
+            }
+            p += tag_len;
+            while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == '=' || line[p] == ':')) {
+                p++;
+            }
+            if (p < line.size() && std::isdigit(static_cast<unsigned char>(line[p]))) {
+                out_val = static_cast<uint32_t>(std::strtoul(&line[p], nullptr, 10));
+                return true;
+            }
+            search_from = p;
+        }
+        return false;
+    };
+
     // Update hardware streaming state and feed non-flooding live [VU 5.1] telemetry strip
     if (lower_line.find("[vu 5.1]") != std::string::npos) {
+        uint32_t parsed_u = 0;
+        if (extract_uint_after("u:", parsed_u)) {
+            m_state.telemetry.i2s_underrun_count.store(parsed_u);
+        }
+        uint32_t parsed_q = 0;
+        if (m_state.telemetry.throughput_kbs.load() > 0.0f && extract_uint_after("q:", parsed_q)) {
+            const ULONGLONG now_q_ms = GetTickCount64();
+            const ULONGLONG fb_ms = m_fb_last_rx_ms.load(std::memory_order_acquire);
+            // Fallback for modes where PollFeedback (EP 0x83) is inactive (e.g. Direct Studio)
+            if (fb_ms == 0ULL || (now_q_ms >= fb_ms && (now_q_ms - fb_ms) >= 500ULL)) {
+                const uint16_t clamped_q = static_cast<uint16_t>((std::min)(parsed_q, 65535u));
+                m_state.telemetry.usb_queued_blocks.store(clamped_q, std::memory_order_relaxed);
+                m_state.telemetry.usb_ring_capacity.store(128u, std::memory_order_relaxed);
+                m_state.telemetry.last_queue_update_ms.store(now_q_ms, std::memory_order_release);
+            }
+        }
         m_state.UpdateHwInfo([](HardwareInfo& hw) {
             hw.last_heartbeat_text = "♥ 1 Hz OK (Streaming)";
             hw.pio_ready = true;
@@ -513,20 +559,6 @@ void UsbTransport::ParseSerialLine(const std::string& raw_line) {
     if (is_heartbeat_match) {
         bool has_uptime = false;
         uint32_t parsed_uptime = 0;
-
-        auto extract_uint_after = [&](const char* tag, uint32_t& out_val) -> bool {
-            size_t p = lower_line.find(tag);
-            if (p == std::string::npos) return false;
-            p += std::strlen(tag);
-            while (p < line.size() && (line[p] == ' ' || line[p] == '\t' || line[p] == '=' || line[p] == ':')) {
-                p++;
-            }
-            if (p < line.size() && std::isdigit(static_cast<unsigned char>(line[p]))) {
-                out_val = static_cast<uint32_t>(std::strtoul(&line[p], nullptr, 10));
-                return true;
-            }
-            return false;
-        };
 
         has_uptime = extract_uint_after("uptime", parsed_uptime);
         uint32_t parsed_i2s_u = 0;
@@ -593,6 +625,8 @@ bool UsbTransport::ResetTransportState(const char* heartbeat_text) {
     }
     m_serial_retry_after_ms.store(0);
     m_state.telemetry.throughput_kbs.store(0.0f);
+    m_state.telemetry.last_queue_update_ms.store(0ULL, std::memory_order_release);
+    m_state.telemetry.usb_queued_blocks.store(0u, std::memory_order_relaxed);
     m_state.UpdateHwInfo([heartbeat_text](HardwareInfo& hw) {
         hw.detected = false;
         hw.pio_ready = false;
@@ -731,8 +765,28 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
 
         if (m_tx_slots[cur_idx].pending) {
             AsyncTxSlot& prev = m_tx_slots[cur_idx];
+            LARGE_INTEGER wait_start{}, wait_end{};
+            QueryPerformanceCounter(&wait_start);
             DWORD wait_rc = prev.event ? WaitForSingleObject(prev.event, 260) : WAIT_FAILED;
             if (wait_rc == WAIT_OBJECT_0) {
+                QueryPerformanceCounter(&wait_end);
+                const int64_t wait_us = (m_qpc_freq.QuadPart > 0 && wait_end.QuadPart > wait_start.QuadPart)
+                    ? (((wait_end.QuadPart - wait_start.QuadPart) * 1000000LL) / m_qpc_freq.QuadPart)
+                    : 0LL;
+                if (wait_us >= 1000LL) {
+                    m_tx_wait_debt_us = (std::min)(m_tx_wait_debt_us + wait_us, 60000LL);
+                    if (m_tx_wait_debt_us >= 10000LL || wait_us >= 16000LL) {
+                        ULONGLONG now_ms = GetTickCount64();
+                        const ULONGLONG prev_ms = m_last_tx_stall_ms.load(std::memory_order_relaxed);
+                        if (now_ms <= prev_ms) {
+                            now_ms = prev_ms + 1ULL;
+                        }
+                        m_last_tx_stall_ms.store(now_ms, std::memory_order_release);
+                        m_tx_wait_debt_us /= 2LL;
+                    }
+                } else {
+                    m_tx_wait_debt_us = (std::max)(0LL, m_tx_wait_debt_us - 3000LL);
+                }
                 ULONG transferred = 0;
                 BOOL ov_ok = WinUsb_GetOverlappedResult(m_winusb_handle, &prev.ov, &transferred, FALSE);
                 DWORD ov_err = ov_ok ? ERROR_SUCCESS : GetLastError();
@@ -750,6 +804,8 @@ bool UsbTransport::WritePacket(const uint8_t* data, size_t length) {
                 }
                 cur_idx = m_tx_next_slot;
             }
+        } else {
+            m_tx_wait_debt_us = (std::max)(0LL, m_tx_wait_debt_us - 3000LL);
         }
 
         AsyncTxSlot& slot = m_tx_slots[cur_idx];
@@ -806,7 +862,27 @@ after_lock:
     return write_ok;
 }
 
-bool UsbTransport::PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity, uint8_t& flags, ULONGLONG& age_ms) {
+size_t UsbTransport::GetPendingTxSlots() {
+    std::lock_guard<std::recursive_mutex> lock(m_write_mutex);
+    if (!m_is_open.load() || !m_winusb_handle) {
+        return 0;
+    }
+    size_t in_flight = 0;
+    for (const auto& slot : m_tx_slots) {
+        if (slot.pending && (!slot.event || WaitForSingleObject(slot.event, 0) != WAIT_OBJECT_0)) {
+            in_flight++;
+        }
+    }
+    return in_flight;
+}
+
+bool UsbTransport::PollFeedback(
+    uint16_t& queued_blocks,
+    uint16_t& ring_capacity,
+    uint8_t& flags,
+    ULONGLONG& age_ms,
+    ULONGLONG* out_rx_ms
+) {
     std::lock_guard<std::recursive_mutex> lock(m_write_mutex);
     if (!m_is_open.load() || !m_winusb_handle) {
         return false;
@@ -822,7 +898,7 @@ bool UsbTransport::PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity
                 m_fb_queued_blocks = pkt.queued_blocks;
                 m_fb_ring_capacity = pkt.ring_capacity;
                 m_fb_flags = pkt.flags;
-                m_fb_last_rx_ms = GetTickCount64();
+                m_fb_last_rx_ms.store(GetTickCount64(), std::memory_order_release);
                 off += static_cast<DWORD>(sizeof(pkt));
             } else {
                 off++;
@@ -854,12 +930,16 @@ bool UsbTransport::PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity
         }
     }
 
-    if (m_fb_last_rx_ms > 0 && m_fb_ring_capacity > 0) {
+    const ULONGLONG last_fb_ms = m_fb_last_rx_ms.load(std::memory_order_acquire);
+    if (last_fb_ms > 0ULL && m_fb_ring_capacity > 0) {
         queued_blocks = m_fb_queued_blocks;
         ring_capacity = m_fb_ring_capacity;
         flags = m_fb_flags;
         ULONGLONG now = GetTickCount64();
-        age_ms = (now >= m_fb_last_rx_ms) ? (now - m_fb_last_rx_ms) : 0;
+        age_ms = (now >= last_fb_ms) ? (now - last_fb_ms) : 0;
+        if (out_rx_ms != nullptr) {
+            *out_rx_ms = last_fb_ms;
+        }
         return true;
     }
     return false;

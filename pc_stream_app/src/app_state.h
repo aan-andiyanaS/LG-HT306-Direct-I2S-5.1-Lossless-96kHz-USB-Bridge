@@ -102,6 +102,7 @@ struct StreamTelemetry {
     std::atomic<uint32_t> underrun_count{0};
     std::atomic<uint16_t> usb_queued_blocks{0};
     std::atomic<uint16_t> usb_ring_capacity{128};
+    std::atomic<uint64_t> last_queue_update_ms{0};
     std::atomic<float> asrc_drift_ppm{0.0f};
     std::atomic<float> codec_compression_pct{100.0f};
     std::atomic<uint32_t> i2s_underrun_count{0};
@@ -146,7 +147,7 @@ struct AudioDspSettings {
     float speaker_distances_m[6] = { 2.50f, 2.50f, 2.50f, 2.50f, 2.50f, 2.50f };
     float speaker_angles_deg[6]  = { -45.0f, 45.0f, 0.0f, -25.0f, -135.0f, 135.0f };
 
-    // Bit-depth experiment mode (only active on non-Bit-Perfect profiles)
+    // Bit-depth experiment mode (usable across all profiles including Direct Studio)
     bool experiment_mode = false;
     int experiment_bit_depth = 24;      // 1..24 bit (default 24)
     bool experiment_dither = true;      // TPDF dither ON/OFF for quantization experiment

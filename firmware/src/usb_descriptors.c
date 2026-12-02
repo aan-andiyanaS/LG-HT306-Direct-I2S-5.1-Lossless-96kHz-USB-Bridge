@@ -42,7 +42,7 @@ void HT306_USB_RAM_FUNC(ht306_usb_reset_reassembler)(void) {
 }
 
 void HT306_USB_RAM_FUNC(ht306_usb_process_vendor_stream)(const uint8_t *buf, uint32_t count) {
-    const uint16_t min_pkt_len = (uint16_t)(sizeof(HT306_LosslessHeader_t) + (HT306_NUM_CHANNELS * 3U));
+    const uint16_t min_pkt_len = (uint16_t)sizeof(HT306_LosslessHeader_t);
 
     uint32_t i = 0U;
     while (i < count) {
@@ -262,20 +262,29 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 
 static uint32_t g_rx_last_byte_us = 0U;
 static volatile bool g_bootsel_requested = false;
-static uint32_t g_last_fb_tx_ms = 0U;
-static bool g_fb_has_sent = false;
+static volatile uint32_t g_last_fb_consumed_ms = 0U;
+static volatile bool g_fb_consumed_ever = false;
 
 void tud_umount_cb(void) {
     ht306_usb_reset_reassembler();
     ht306_i2s_set_host_asrc_active(false);
-    g_fb_has_sent = false;
+    g_fb_consumed_ever = false;
 }
 
 void tud_suspend_cb(bool remote_wakeup_en) {
     (void)remote_wakeup_en;
     ht306_usb_reset_reassembler();
     ht306_i2s_set_host_asrc_active(false);
-    g_fb_has_sent = false;
+    g_fb_consumed_ever = false;
+}
+
+void HT306_USB_RAM_FUNC(tud_vendor_tx_cb)(uint8_t itf, uint32_t sent_bytes) {
+    (void)itf;
+    if (sent_bytes > 0U) {
+        g_fb_consumed_ever = true;
+        g_last_fb_consumed_ms = to_ms_since_boot(get_absolute_time());
+        ht306_i2s_set_host_asrc_active(true);
+    }
 }
 
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding) {
@@ -285,7 +294,7 @@ void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding)
     }
 }
 
-bool ht306_usb_bootsel_requested(void) {
+bool HT306_USB_RAM_FUNC(ht306_usb_bootsel_requested)(void) {
     return g_bootsel_requested;
 }
 
@@ -299,11 +308,13 @@ void HT306_USB_RAM_FUNC(ht306_usb_task)(void) {
 
     bool read_any = false;
     uint32_t free_slots;
-    while (tud_vendor_available() > 0U && (free_slots = ht306_usb_packet_queue_free_slots()) >= 2U) {
-        /* Read up to 256 B when queue has >= 9 slots (reduces TinyUSB FIFO lock overhead 4x);
-         * fall back to 64 B when nearly full to preserve 0-drop guarantee */
+    const uint32_t min_pkt_len = (uint32_t)sizeof(HT306_LosslessHeader_t);
+    while (tud_vendor_available() > 0U && (free_slots = ht306_usb_packet_queue_free_slots()) >= 1U) {
+        /* Guarantee max packets completable from one read (1 + (req-1)/min_pkt_len) <= free_slots */
         uint8_t chunk[256];
-        uint32_t req = (free_slots >= 9U) ? (uint32_t)sizeof(chunk) : 64U;
+        uint32_t max_safe = free_slots * min_pkt_len;
+        uint32_t req = (max_safe >= (uint32_t)sizeof(chunk)) ? (uint32_t)sizeof(chunk)
+                     : (max_safe >= 64U) ? 64U : max_safe;
         uint32_t n = tud_vendor_read(chunk, req);
         if (n == 0U) {
             break;
@@ -354,7 +365,9 @@ void HT306_USB_RAM_FUNC(ht306_usb_send_feedback)(
     uint8_t flags,
     uint32_t now_ms)
 {
-    if (tud_vendor_mounted() && tud_vendor_write_available() >= sizeof(HT306_FeedbackPacket_t)) {
+    /* Kirim maks 1 paket in-flight hanya saat TX FIFO kosong agar tidak ada antrean stale di Direct Studio;
+     * g_host_asrc_active hanya dinaikkan oleh tud_vendor_tx_cb() saat host benar-benar menarik EP 0x83 IN. */
+    if (tud_vendor_mounted() && tud_vendor_write_available() == CFG_TUD_VENDOR_TX_BUFSIZE) {
         HT306_FeedbackPacket_t pkt;
         pkt.magic         = HT306_FEEDBACK_MAGIC;
         pkt.queued_blocks = queued_blocks;
@@ -364,10 +377,9 @@ void HT306_USB_RAM_FUNC(ht306_usb_send_feedback)(
 
         (void)tud_vendor_write(&pkt, sizeof(pkt));
         tud_vendor_write_flush();
-        g_last_fb_tx_ms = now_ms;
-        g_fb_has_sent = true;
-        ht306_i2s_set_host_asrc_active(true);
-    } else if (!g_fb_has_sent || (uint32_t)(now_ms - g_last_fb_tx_ms) >= 500U) {
+    }
+
+    if (!g_fb_consumed_ever || (uint32_t)(now_ms - g_last_fb_consumed_ms) >= 500U) {
         ht306_i2s_set_host_asrc_active(false);
     }
 }

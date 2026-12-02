@@ -41,7 +41,9 @@ extern "C" {
 /* Buffer FIFO Endpoint Vendor (Mode 96 kHz Lossless & 48 kHz PCM) */
 #define CFG_TUD_VENDOR_RX_BUFSIZE   8192U
 #define CFG_TUD_VENDOR_TX_BUFSIZE   64U
-#define CFG_TUD_VENDOR_EPSIZE       64U
+/* 512 B internal transfer buffer enables multi-packet RX in USBCTRL_IRQ without 64-byte tud_task roundtrips;
+ * USB 1.1 Full-Speed descriptor wMaxPacketSize in usb_descriptors.c intentionally stays 64 B. */
+#define CFG_TUD_VENDOR_EPSIZE       512U
 
 #ifdef __cplusplus
 }

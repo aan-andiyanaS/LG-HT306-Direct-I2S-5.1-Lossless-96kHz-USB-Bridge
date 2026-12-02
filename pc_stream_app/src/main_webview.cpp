@@ -935,9 +935,6 @@ static void LoadConfigFromDisk() {
     int exp_bits = 24;
     if (JsonGetInt(json, "experiment_bit_depth", exp_bits)) loaded.experiment_bit_depth = (std::clamp)(exp_bits, 1, 24);
     JsonGetBool(json, "experiment_dither", loaded.experiment_dither);
-    if (loaded.bit_perfect_mode) {
-        loaded.experiment_mode = false;
-    }
     int preset_int = 0;
     if (JsonGetInt(json, "routing_preset", preset_int)) {
         if (preset_int == static_cast<int>(ht306::RoutingPreset::STEREO_UPMIX)) loaded.routing_preset = ht306::RoutingPreset::STEREO_UPMIX;
@@ -1103,20 +1100,14 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         if (JsonGetBool(json, "bit_perfect_mode", bp_field)) {
             bitperfect = bp_field;
         }
-        bool exp_disabled = false;
+        bool exp_active_now = false;
+        int exp_bits_now = 24;
         g_State.UpdateSettings([&](ht306::AppSettings& s) {
             s.bit_perfect_mode = bitperfect;
-            if (bitperfect && s.experiment_mode) {
-                s.experiment_mode = false;
-                exp_disabled = true;
-            }
+            exp_active_now = s.experiment_mode;
+            exp_bits_now = s.experiment_bit_depth;
         });
-        if (bitperfect) {
-            g_State.telemetry.bit_depth.store(24u);
-        }
-        if (exp_disabled) {
-            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Experiment", "Bit-Depth Experiment disabled automatically (Bit-Perfect mode active)");
-        }
+        g_State.telemetry.bit_depth.store(exp_active_now ? static_cast<uint32_t>(exp_bits_now) : 24u);
         g_State.AddLog(ht306::LogLevel::LOG_INFO, "DSP", bitperfect ? "Switched to Bit-Perfect Pass-thru mode" : "Switched to Desktop OS-Linked mode");
     }
     else if (action == "set_experiment" || action == "set_experiment_bit_depth") {
@@ -1129,7 +1120,6 @@ void HandleNativeCommand(const std::string& raw_json_str) {
         bool next_dither = true;
         bool has_dither = JsonGetBool(json, "experiment_dither", next_dither) || JsonGetBool(json, "dither", next_dither);
 
-        bool rejected_bitperfect = false;
         bool active_after = false;
         int bits_after = 24;
         bool dither_after = true;
@@ -1141,32 +1131,18 @@ void HandleNativeCommand(const std::string& raw_json_str) {
                 s.experiment_dither = next_dither;
             }
             if (has_mode) {
-                if (next_mode && s.bit_perfect_mode) {
-                    s.experiment_mode = false;
-                    rejected_bitperfect = true;
-                } else {
-                    s.experiment_mode = next_mode;
-                }
+                s.experiment_mode = next_mode;
             }
             active_after = s.experiment_mode;
             bits_after = s.experiment_bit_depth;
             dither_after = s.experiment_dither;
         });
 
-        if (rejected_bitperfect) {
-            g_State.AddLog(ht306::LogLevel::LOG_WARN, "Experiment",
-                "Mode Experiment tidak dapat diaktifkan saat profil Bit-Perfect sedang aktif.");
-        } else {
-            if (active_after) {
-                g_State.telemetry.bit_depth.store(static_cast<uint32_t>(bits_after));
-            } else {
-                g_State.telemetry.bit_depth.store(24u);
-            }
-            g_State.AddLog(ht306::LogLevel::LOG_INFO, "Experiment",
-                std::string("Bit-Depth Experiment ") + (active_after ? "ON" : "OFF") +
-                " | Target: " + std::to_string(bits_after) + "-bit | TPDF Dither: " +
-                (dither_after ? "ON" : "OFF"));
-        }
+        g_State.telemetry.bit_depth.store(active_after ? static_cast<uint32_t>(bits_after) : 24u);
+        g_State.AddLog(ht306::LogLevel::LOG_INFO, "Experiment",
+            std::string("Bit-Depth Experiment ") + (active_after ? "ON" : "OFF") +
+            " | Target: " + std::to_string(bits_after) + "-bit | TPDF Dither: " +
+            (dither_after ? "ON" : "OFF"));
     }
     else if (action == "test_sweep" || action == "sweep_test") {
         std::string sw_action = webview::detail::json_parse(json, "sweep_action", 0);

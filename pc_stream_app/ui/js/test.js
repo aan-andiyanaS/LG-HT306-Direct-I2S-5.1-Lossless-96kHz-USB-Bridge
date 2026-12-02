@@ -103,22 +103,22 @@
   function syncBitLabUI() {
     const locked = H.isDirectLocked();
     const guard = document.getElementById("exp-bitperfect-guard");
-    if (guard) guard.classList.toggle("is-visible", locked);
+    if (guard) guard.classList.toggle("is-visible", locked && st.expMode);
 
     const expChk = document.getElementById("tst-exp-toggle");
     const ditChk = document.getElementById("tst-dither-toggle");
     if (expChk) {
-      expChk.disabled = locked;
-      expChk.checked = !locked && st.expMode;
-      if (expChk.closest("label")) expChk.closest("label").style.opacity = locked ? "0.42" : "1";
+      expChk.disabled = false;
+      expChk.checked = st.expMode;
+      if (expChk.closest("label")) expChk.closest("label").style.opacity = "1";
     }
     if (ditChk) {
-      ditChk.disabled = locked;
+      ditChk.disabled = false;
       ditChk.checked = st.ditherOn;
-      if (ditChk.closest("label")) ditChk.closest("label").style.opacity = locked ? "0.42" : "1";
+      if (ditChk.closest("label")) ditChk.closest("label").style.opacity = "1";
     }
 
-    const disCtrl = locked || !st.expMode;
+    const disCtrl = !st.expMode;
     const bitSl = document.getElementById("tst-bit-slider");
     const bitDec = document.getElementById("tst-bit-dec");
     const bitInc = document.getElementById("tst-bit-inc");
@@ -137,8 +137,8 @@
     if (br) br.textContent = `${st.expBits}-bit`;
     if (sr) sr.textContent = `~${(st.expBits * 6.02 + 1.76).toFixed(1)} dB DR`;
     if (ls) {
-      ls.textContent = (!locked && st.expMode) ? H.tr("tst_lab_exp", st.expBits) : H.tr("tst_lab_auto");
-      ls.style.color = (!locked && st.expMode) ? "var(--color-accent-solid)" : "var(--color-status-ok)";
+      ls.textContent = st.expMode ? H.tr("tst_lab_exp", st.expBits) : H.tr("tst_lab_auto");
+      ls.style.color = st.expMode ? "var(--color-accent-solid)" : "var(--color-status-ok)";
     }
     if (ds) {
       ds.textContent = st.ditherOn ? H.tr("tst_on") : H.tr("tst_off_trunc");
@@ -338,19 +338,19 @@
       st.expMode = e.target.checked;
       syncBitLabUI();
       sendExperiment();
-      if (window.HT306.profiles) window.HT306.profiles.markDirty();
+      if (!H.isDirectLocked() && window.HT306.profiles) window.HT306.profiles.markDirty();
     });
     if (ditChk) ditChk.addEventListener("change", (e) => {
       st.ditherOn = e.target.checked;
       syncBitLabUI();
       sendExperiment();
-      if (window.HT306.profiles) window.HT306.profiles.markDirty();
+      if (!H.isDirectLocked() && window.HT306.profiles) window.HT306.profiles.markDirty();
     });
     const setBits = (v) => {
       st.expBits = Math.max(1, Math.min(24, v));
       syncBitLabUI();
       sendExperiment();
-      if (window.HT306.profiles) window.HT306.profiles.markDirty();
+      if (!H.isDirectLocked() && window.HT306.profiles) window.HT306.profiles.markDirty();
     };
     if (bitSl) bitSl.addEventListener("input", (e) => setBits(parseInt(e.target.value, 10)));
     if (bitDec) bitDec.addEventListener("click", () => setBits(st.expBits - 1));

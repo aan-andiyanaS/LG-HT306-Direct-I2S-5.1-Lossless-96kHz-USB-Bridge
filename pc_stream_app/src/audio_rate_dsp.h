@@ -823,6 +823,14 @@ inline uint8_t ComputeExperimentCodecShiftCode(int target_bits) {
 }
 
 /**
+ * Maps a target bit depth [1..24] to exact 1-bit right-shift count clamped to [0..15].
+ */
+inline uint8_t ComputeFineShiftBits(int target_bits) {
+    const int clamped_bits = (std::clamp)(target_bits, 1, 24);
+    return static_cast<uint8_t>((std::clamp)(24 - clamped_bits, 0, 15));
+}
+
+/**
  * Quantizes signed 24-bit PCM [-8388608, +8388607] down to target_bits [1..24],
  * preserving alignment with codec shift_code (multiples of 2^(2*shift_code))
  * and zero-DC silence handling.
@@ -942,5 +950,212 @@ inline void ComputeTimeAlignmentDelaysMs(const AudioDspSettings& settings, float
         out_delay_ms[c] = (std::clamp)((delta_m / 343.0f) * 1000.0f, 0.0f, 25.0f);
     }
 }
+
+/**
+ * Hybrid Fast VBV Leaky-Bucket (960 KB/s, 8 KB) + EWMA + BBA + Calm 1500 ms Step-Up ABR:
+ * - Predicts USB 1.1 wire queue drain on a millisecond scale against a safe 960 KB/s budget,
+ *   stepping down within ~30-40 ms on sudden LFE/dense bursts before the 64 ms RP2350 ring empties.
+ * - Ignores normal WASAPI pipelining bursts; reacts to cumulative blocking USB TX stalls (>=10 ms)
+ *   or genuine queue drops, never double-acting on frozen timestamps and never dropping below 16-bit
+ *   or when EWMA bandwidth is already below 700 KB/s (650 KB/s emergency floor).
+ * - Holds a calm deadband (~915..960 KB/s) with a 1500 ms green-zone hold and conservative 950 KB/s
+ *   step-up ceiling so bit depth stays rock-solid instead of brushing the physical USB 1.1 wall.
+ */
+struct AdaptiveUsbBudgetController {
+    static constexpr float    kWireBudgetKbs         = 960.0f;
+    static constexpr float    kWireDebtStepDownBytes = 8192.0f;  /* ~8 ms drain @ 960 KB/s */
+    static constexpr float    kWireDebtSevereBytes   = 16384.0f; /* ~16 ms drain -> 2-bit step */
+    static constexpr float    kWireDebtMaxBytes      = 49152.0f;
+    static constexpr float    kStepDownCeilingKbs    = 1040.0f;
+    static constexpr float    kStepUpTargetKbs       = 950.0f;
+    static constexpr float    kStepUpIdleKbs         = 915.0f;
+    static constexpr float    kMinKbsForStepDown     = 700.0f;
+    static constexpr float    kMinKbsForEmergency    = 650.0f;
+    static constexpr uint8_t  kMaxAutoShiftBits      = 8u; /* Floor at 16-bit (24..16 bit) */
+    static constexpr uint16_t kQueueModerate         = 24u;
+    static constexpr uint16_t kQueueEmergency        = 12u;
+    static constexpr uint16_t kQueueHealthyForUp     = 42u;
+
+    uint8_t  active_shift_bits    = 0u;
+    float    ewma_kbs             = 0.0f;
+    float    wire_debt_bytes      = 0.0f;
+    bool     ewma_initialized     = false;
+    uint32_t overload_blocks      = 0u;
+    uint32_t stable_blocks        = 0u;
+    uint32_t down_cooldown_blocks = 0u;
+    uint64_t last_q_step_ts_ms    = 0ULL;
+    uint64_t last_tx_stall_ts_ms  = 0ULL;
+
+    void Reset() {
+        active_shift_bits = 0u;
+        ewma_kbs = 0.0f;
+        wire_debt_bytes = 0.0f;
+        ewma_initialized = false;
+        overload_blocks = 0u;
+        stable_blocks = 0u;
+        down_cooldown_blocks = 0u;
+        last_q_step_ts_ms = 0ULL;
+        last_tx_stall_ts_ms = 0ULL;
+    }
+
+    uint8_t ActiveShiftBits() const {
+        return active_shift_bits;
+    }
+
+    bool IsQueueActionable(bool has_queue_telemetry, uint64_t queue_ts_ms) const {
+        return has_queue_telemetry && (queue_ts_ms == 0ULL || queue_ts_ms != last_q_step_ts_ms);
+    }
+
+    bool IsTxStallActionable(bool has_recent_tx_stall, uint64_t tx_stall_ts_ms) const {
+        return has_recent_tx_stall && tx_stall_ts_ms > 0ULL && tx_stall_ts_ms != last_tx_stall_ts_ms;
+    }
+
+    bool IsEmergency(
+        uint16_t queued_blocks,
+        bool has_queue_telemetry,
+        uint64_t queue_ts_ms = 0ULL,
+        bool has_recent_tx_stall = false,
+        uint64_t tx_stall_ts_ms = 0ULL
+    ) const {
+        if (ewma_initialized && ewma_kbs < kMinKbsForEmergency) {
+            return false;
+        }
+        const bool q_emg = IsQueueActionable(has_queue_telemetry, queue_ts_ms) &&
+                           (queued_blocks < kQueueEmergency);
+        const bool tx_emg = IsTxStallActionable(has_recent_tx_stall, tx_stall_ts_ms);
+        return q_emg || tx_emg;
+    }
+
+    bool ShouldProbeStepUp(
+        uint32_t output_rate,
+        uint16_t queued_blocks,
+        bool has_queue_telemetry,
+        bool has_recent_tx_stall = false
+    ) const {
+        if (active_shift_bits == 0u || down_cooldown_blocks > 0u || !ewma_initialized) {
+            return false;
+        }
+        if (has_recent_tx_stall ||
+            wire_debt_bytes > 1024.0f ||
+            (has_queue_telemetry && queued_blocks < kQueueHealthyForUp) ||
+            ewma_kbs >= kStepUpIdleKbs) {
+            return false;
+        }
+        const uint32_t up_hold_blocks = (output_rate >= 88200u) ? 3000u : 1500u; /* ~1500 ms */
+        return stable_blocks >= up_hold_blocks;
+    }
+
+    bool EvaluateStepUpCandidate(uint32_t output_rate, float candidate_pkt_kbs) {
+        const uint32_t up_hold_blocks = (output_rate >= 88200u) ? 3000u : 1500u;
+        if (active_shift_bits > 0u && candidate_pkt_kbs <= kStepUpTargetKbs) {
+            active_shift_bits--;
+            stable_blocks = 0u;
+            overload_blocks = 0u;
+            return true;
+        }
+        stable_blocks = up_hold_blocks / 2u;
+        return false;
+    }
+
+    void UpdateAfterEncode(
+        uint32_t output_rate,
+        float pkt_kbs,
+        uint16_t queued_blocks,
+        bool has_queue_telemetry,
+        uint64_t queue_ts_ms = 0ULL,
+        bool has_recent_tx_stall = false,
+        uint64_t tx_stall_ts_ms = 0ULL
+    ) {
+        const bool is_96k = (output_rate >= 88200u);
+        const float alpha = is_96k ? 0.02f : 0.04f;
+        ewma_kbs = ewma_initialized ? (ewma_kbs + alpha * (pkt_kbs - ewma_kbs)) : pkt_kbs;
+        ewma_initialized = true;
+
+        const float blocks_per_sec = (output_rate > 0u) ? (static_cast<float>(output_rate) / 48.0f) : 1000.0f;
+        const float pkt_bytes = (pkt_kbs * 1024.0f) / blocks_per_sec;
+        const float budget_bytes = (kWireBudgetKbs * 1024.0f) / blocks_per_sec;
+        wire_debt_bytes = (std::clamp)(wire_debt_bytes + (pkt_bytes - budget_bytes), 0.0f, kWireDebtMaxBytes);
+
+        if (down_cooldown_blocks > 0u) {
+            down_cooldown_blocks--;
+        }
+
+        const bool q_actionable = IsQueueActionable(has_queue_telemetry, queue_ts_ms);
+        const bool q_emergency = q_actionable && (queued_blocks < kQueueEmergency) && (ewma_kbs >= kMinKbsForEmergency);
+        const bool tx_emergency = IsTxStallActionable(has_recent_tx_stall, tx_stall_ts_ms) && (ewma_kbs >= kMinKbsForEmergency);
+        const bool emergency = q_emergency || tx_emergency;
+
+        const bool q_moderate = q_actionable && (queued_blocks < kQueueModerate) && (ewma_kbs >= kMinKbsForStepDown);
+
+        /* Priority 1: Emergency (hardware queue critical or blocking USB TX stall) */
+        if (emergency) {
+            overload_blocks = 0u;
+            stable_blocks = 0u;
+            if (down_cooldown_blocks == 0u && active_shift_bits < kMaxAutoShiftBits) {
+                const uint8_t step = (ewma_kbs > 1020.0f && active_shift_bits + 2u <= kMaxAutoShiftBits) ? 2u : 1u;
+                active_shift_bits = static_cast<uint8_t>(active_shift_bits + step);
+                down_cooldown_blocks = is_96k ? 80u : 40u; /* ~40 ms */
+                wire_debt_bytes *= 0.5f;
+                if (q_emergency && queue_ts_ms > 0ULL) {
+                    last_q_step_ts_ms = queue_ts_ms;
+                }
+                if (tx_emergency && tx_stall_ts_ms > 0ULL) {
+                    last_tx_stall_ts_ms = tx_stall_ts_ms;
+                }
+            }
+            return;
+        }
+
+        /* Priority 2: Fast VBV leaky-bucket wire-debt step-down (~30-40 ms vs 64 ms ring) */
+        if (wire_debt_bytes >= kWireDebtStepDownBytes) {
+            if (down_cooldown_blocks == 0u && active_shift_bits < kMaxAutoShiftBits) {
+                const uint8_t step = (wire_debt_bytes >= kWireDebtSevereBytes && active_shift_bits + 2u <= kMaxAutoShiftBits) ? 2u : 1u;
+                active_shift_bits = static_cast<uint8_t>(active_shift_bits + step);
+                down_cooldown_blocks = is_96k ? 80u : 40u; /* ~40 ms */
+                wire_debt_bytes *= 0.5f;
+                overload_blocks = 0u;
+                stable_blocks = 0u;
+            }
+            return;
+        }
+
+        /* Priority 3: Slow EWMA ceiling or moderate queue drop */
+        if (ewma_kbs > kStepDownCeilingKbs || q_moderate) {
+            overload_blocks++;
+        } else {
+            overload_blocks = 0u;
+        }
+
+        const uint32_t overload_limit = is_96k ? 120u : 60u; /* ~60 ms sustained overload */
+        if ((overload_blocks >= overload_limit || q_moderate) &&
+            down_cooldown_blocks == 0u &&
+            active_shift_bits < kMaxAutoShiftBits) {
+            active_shift_bits++;
+            down_cooldown_blocks = is_96k ? 240u : 120u; /* ~120 ms cooldown */
+            wire_debt_bytes *= 0.5f;
+            overload_blocks = 0u;
+            stable_blocks = 0u;
+            if (q_moderate && queue_ts_ms > 0ULL) {
+                last_q_step_ts_ms = queue_ts_ms;
+            }
+            return;
+        }
+
+        /* Priority 4: Green-zone calm step-up accumulation (~1500 ms hold) */
+        const uint32_t up_hold_blocks = is_96k ? 3000u : 1500u; /* ~1500 ms green zone */
+        if (active_shift_bits > 0u &&
+            down_cooldown_blocks == 0u &&
+            !has_recent_tx_stall &&
+            wire_debt_bytes <= 1024.0f &&
+            (!has_queue_telemetry || queued_blocks >= kQueueHealthyForUp) &&
+            ewma_kbs < kStepUpIdleKbs) {
+            if (stable_blocks < up_hold_blocks) {
+                stable_blocks++;
+            }
+        } else if (stable_blocks > 0u) {
+            stable_blocks--;
+        }
+    }
+};
 
 } // namespace ht306::audio
