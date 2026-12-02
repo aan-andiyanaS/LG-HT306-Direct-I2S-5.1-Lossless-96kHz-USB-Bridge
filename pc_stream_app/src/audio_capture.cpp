@@ -423,8 +423,8 @@ void AudioCapture::EmitProcessedFrames6Ch(
         return;
     }
 
-    static constexpr uint32_t kUsbBatchMaxSubframes = 10u;
-    static constexpr size_t kUsbBatchMaxBytes = 4096u;
+    static constexpr uint32_t kUsbBatchMaxSubframes = 6u;
+    static constexpr size_t kUsbBatchMaxBytes = 3584u;
 
     float ch_max[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     bool ch_clipped[6] = { false, false, false, false, false, false };
@@ -649,18 +649,22 @@ void AudioCapture::EmitProcessedFrames6Ch(
                 m_silent_blocks_streak = 0;
             }
 
-            const bool exp_active = (!bit_perfect && settings.experiment_mode);
+            const bool exp_active = settings.experiment_mode;
             const uint32_t exp_target_bits = static_cast<uint32_t>((std::clamp)(settings.experiment_bit_depth, 1, 24));
 
             if (allow_silence_gate && !is_sweep && m_silent_blocks_streak > silence_limit) {
                 // Flush any already-batched subframes before entering silence standby
                 FlushUsbBatch(usb_batch, usb_batch_packets, output_rate);
-                m_active_shift_code = 0u;
-                m_shift_hold_blocks = 0u;
+                m_usb_budget.Reset();
+                m_was_in_silence_standby = true;
+                m_stream_resume_tick_ms = 0ULL;
                 m_asrc_integrator = 0.0;
                 m_asrc_ppm = 0.0;
                 m_resampler.SetRateTrimPpm(0.0);
+                m_state.telemetry.asrc_drift_ppm.store(0.0f);
                 m_state.telemetry.throughput_kbs.store(0.0f);
+                m_state.telemetry.last_queue_update_ms.store(0ULL, std::memory_order_release);
+                m_state.telemetry.usb_queued_blocks.store(0u, std::memory_order_relaxed);
                 m_state.telemetry.bit_depth.store(exp_active ? exp_target_bits : 24u);
                 continue;
             }
@@ -673,15 +677,26 @@ void AudioCapture::EmitProcessedFrames6Ch(
 
             HT306_CodecStatus_t st = HT306_CODEC_OK;
             uint32_t effective_bits = 24u;
-            // Unified safe USB 1.1 TT ceiling (~680 KiB/s): <= 348 B @ 96 kHz, <= 696 B @ 48 kHz
-            const size_t max_safe_pkt_bytes = (output_rate >= 88200u) ? 348u : 696u;
+
+            const ULONGLONG now_bgt_ms = GetTickCount64();
+            if (!is_sweep && m_was_in_silence_standby) {
+                m_was_in_silence_standby = false;
+                m_stream_resume_tick_ms = now_bgt_ms;
+            }
+            const bool in_resume_grace = (!is_sweep && m_stream_resume_tick_ms > 0ULL &&
+                                          now_bgt_ms >= m_stream_resume_tick_ms &&
+                                          (now_bgt_ms - m_stream_resume_tick_ms) < 250ULL);
+            const uint64_t q_ts_ms = m_state.telemetry.last_queue_update_ms.load(std::memory_order_acquire);
+            const uint16_t cur_q = m_state.telemetry.usb_queued_blocks.load(std::memory_order_relaxed);
+            const bool q_fresh = (q_ts_ms > 0ULL &&
+                                  m_state.telemetry.last_queue_update_ms.load(std::memory_order_acquire) == q_ts_ms &&
+                                  now_bgt_ms >= q_ts_ms && (now_bgt_ms - q_ts_ms) < 1500ULL);
+            const bool has_q = !in_resume_grace && q_fresh;
 
             if (exp_active) {
-                m_active_shift_code = 0u;
-                m_shift_hold_blocks = 0u;
+                m_usb_budget.Reset();
                 effective_bits = exp_target_bits;
-                uint8_t codec_sc = ComputeExperimentCodecShiftCode(static_cast<int>(exp_target_bits));
-                const uint8_t flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(codec_sc));
+                const uint8_t exp_shift_bits = ComputeFineShiftBits(static_cast<int>(exp_target_bits));
                 const int32_t* src_pcm = pcm6ch_block.data();
                 if (exp_target_bits < 24u) {
                     m_dithered_block.resize(pcm6ch_block.size());
@@ -695,118 +710,81 @@ void AudioCapture::EmitProcessedFrames6Ch(
                     );
                     src_pcm = m_dithered_block.data();
                 }
-                st = ht306_lossless_encode_frame_flags(
+                st = ht306_lossless_encode_frame_shifted(
                     src_pcm,
                     48,
                     m_seq,
-                    flags,
+                    enc_flags,
+                    exp_shift_bits,
                     usb_packet.data(),
-                    HT306_MAX_PACKET_BYTES,
+                    usb_packet.size(),
                     &enc_len
                 );
-                if (exp_target_bits >= 17u && st == HT306_CODEC_OK && enc_len > max_safe_pkt_bytes) {
-                    for (uint8_t sc = static_cast<uint8_t>(codec_sc + 1u); sc <= 7u; ++sc) {
-                        const int retry_bits = 24 - static_cast<int>(sc) * 2;
-                        m_dithered_block.resize(pcm6ch_block.size());
-                        QuantizePcm24Block(
-                            pcm6ch_block.data(),
-                            m_dithered_block.data(),
-                            pcm6ch_block.size(),
-                            retry_bits,
-                            settings.experiment_dither,
-                            m_dither_rng
-                        );
-                        size_t retry_len = 0;
-                        const uint8_t r_flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(sc));
-                        if (ht306_lossless_encode_frame_flags(
-                                m_dithered_block.data(), 48, m_seq, r_flags,
-                                usb_packet.data(), HT306_MAX_PACKET_BYTES, &retry_len) == HT306_CODEC_OK) {
-                            enc_len = retry_len;
-                            effective_bits = static_cast<uint32_t>(retry_bits);
-                            if (enc_len <= max_safe_pkt_bytes) {
-                                break;
-                            }
-                        }
-                    }
-                }
             } else {
-                auto encode_with_shift = [&](uint8_t sc, size_t& out_len) -> HT306_CodecStatus_t {
+                auto encode_with_shift_bits = [&](uint8_t sb, bool skip_dither_high, size_t& out_len) -> HT306_CodecStatus_t {
                     const int32_t* src_pcm = pcm6ch_block.data();
-                    uint8_t flags = enc_flags;
-                    if (sc > 0u) {
-                        flags = static_cast<uint8_t>(enc_flags | HT306_FLAG_ENCODE_SHIFT(sc));
-                        const uint32_t shift_bits = static_cast<uint32_t>(sc) * 2u;
+                    if (sb > 0u && !(sb >= 12u && skip_dither_high)) {
                         m_dithered_block.resize(pcm6ch_block.size());
                         for (size_t i = 0; i < pcm6ch_block.size(); ++i) {
                             if (pcm6ch_block[i] == 0) {
                                 m_dithered_block[i] = 0;
                                 continue;
                             }
-                            const int32_t dither = NextTpdfDither(m_dither_rng, shift_bits);
+                            const int32_t dither = NextTpdfDither(m_dither_rng, sb);
                             m_dithered_block[i] = (std::clamp)(pcm6ch_block[i] + dither, -8388608, 8388607);
                         }
                         src_pcm = m_dithered_block.data();
                     }
-                    return ht306_lossless_encode_frame_flags(
+                    return ht306_lossless_encode_frame_shifted(
                         src_pcm,
                         48,
                         m_seq,
-                        flags,
+                        enc_flags,
+                        sb,
                         usb_packet.data(),
-                        HT306_MAX_PACKET_BYTES,
+                        usb_packet.size(),
                         &out_len
                     );
                 };
 
-                // Adaptive USB floor headroom with ~60 ms hysteresis + TPDF dither
-                const uint32_t hold_blocks = (output_rate >= 88200u) ? 120u : 60u;
+                const float pkt_rate_kbs_scale = (static_cast<float>(output_rate) / 48.0f) / 1024.0f;
+                const uint64_t active_q_ts = has_q ? q_ts_ms : 0ULL;
+                const uint64_t tx_stall_ts = is_sweep ? 0ULL : static_cast<uint64_t>(m_transport.GetLastTxStallMs());
+                const bool recent_tx_stall = (tx_stall_ts > 0ULL &&
+                                              now_bgt_ms >= tx_stall_ts &&
+                                              (now_bgt_ms - tx_stall_ts) < 600ULL);
+                bool probed_up = false;
+                uint8_t chosen_sb = m_usb_budget.ActiveShiftBits();
 
-                uint8_t chosen_sc = m_active_shift_code;
-                bool probed_step_down = false;
-
-                if (m_active_shift_code > 0u && m_shift_hold_blocks == 0u) {
-                    // Probe lower shift_code FIRST (max 2 encodes even on rejection, never 3)
-                    const uint8_t lower_sc = static_cast<uint8_t>(m_active_shift_code - 1u);
-                    size_t lower_len = 0;
-                    if (encode_with_shift(lower_sc, lower_len) == HT306_CODEC_OK &&
-                        lower_len <= max_safe_pkt_bytes) {
-                        enc_len = lower_len;
-                        chosen_sc = lower_sc;
-                        m_active_shift_code = lower_sc;
-                        m_shift_hold_blocks = (lower_sc > 0u) ? hold_blocks : 0u;
-                        probed_step_down = true;
+                if (m_usb_budget.ShouldProbeStepUp(output_rate, cur_q, has_q, recent_tx_stall)) {
+                    const uint8_t cand_sb = static_cast<uint8_t>(chosen_sb - 1u);
+                    size_t cand_len = 0;
+                    HT306_CodecStatus_t cand_st = encode_with_shift_bits(cand_sb, false, cand_len);
+                    const float cand_kbs = (cand_st == HT306_CODEC_OK && cand_len > 0u)
+                                         ? (static_cast<float>(cand_len) * pkt_rate_kbs_scale)
+                                         : (AdaptiveUsbBudgetController::kStepUpTargetKbs + 1.0f);
+                    if (m_usb_budget.EvaluateStepUpCandidate(output_rate, cand_kbs)) {
+                        st = cand_st;
+                        enc_len = cand_len;
+                        chosen_sb = cand_sb;
+                        probed_up = true;
                     }
                 }
 
-                if (!probed_step_down) {
-                    st = encode_with_shift(chosen_sc, enc_len);
-                    if (st == HT306_CODEC_OK && enc_len > max_safe_pkt_bytes) {
-                        const uint8_t actual_sc = static_cast<uint8_t>(
-                            (usb_packet[5] & HT306_FLAG_SHIFT_MASK) >> HT306_FLAG_SHIFT_SHIFT);
-                        const uint8_t start_sc = static_cast<uint8_t>((std::max)(chosen_sc, actual_sc) + 1u);
-                        for (uint8_t sc = start_sc; sc <= 7u; ++sc) {
-                            size_t retry_len = 0;
-                            HT306_CodecStatus_t retry_st = encode_with_shift(sc, retry_len);
-                            st = retry_st;
-                            if (retry_st == HT306_CODEC_OK) {
-                                enc_len = retry_len;
-                                chosen_sc = sc;
-                                if (enc_len <= max_safe_pkt_bytes) {
-                                    break;
-                                }
-                            }
-                        }
-                        m_active_shift_code = chosen_sc;
-                        m_shift_hold_blocks = hold_blocks;
-                    } else if (st == HT306_CODEC_OK && m_active_shift_code > 0u) {
-                        if (m_shift_hold_blocks > 0u) {
-                            m_shift_hold_blocks--;
-                        } else {
-                            m_shift_hold_blocks = hold_blocks / 2u;
-                        }
-                    }
+                if (!probed_up) {
+                    const bool skip_dither_high = m_usb_budget.IsEmergency(
+                        cur_q, has_q, active_q_ts, recent_tx_stall, tx_stall_ts
+                    );
+                    st = encode_with_shift_bits(chosen_sb, skip_dither_high, enc_len);
                 }
-                effective_bits = 24u - (static_cast<uint32_t>(chosen_sc) * 2u);
+
+                effective_bits = 24u - static_cast<uint32_t>(chosen_sb);
+                if (st == HT306_CODEC_OK && enc_len > 0u) {
+                    const float pkt_kbs = static_cast<float>(enc_len) * pkt_rate_kbs_scale;
+                    m_usb_budget.UpdateAfterEncode(
+                        output_rate, pkt_kbs, cur_q, has_q, active_q_ts, recent_tx_stall, tx_stall_ts
+                    );
+                }
             }
             m_state.telemetry.bit_depth.store(effective_bits);
             if (st == HT306_CODEC_OK && enc_len > 0) {
@@ -921,7 +899,8 @@ void AudioCapture::PumpSweepIfActive(
     uint16_t fb_cap = 0;
     uint8_t fb_flags = 0;
     ULONGLONG fb_age = 0;
-    if (m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age) &&
+    if (!settings_snap.bit_perfect_mode &&
+        m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age) &&
         fb_cap >= 32u && fb_age < 250ULL && (fb_flags & HT306_FB_FLAG_STREAMING)) {
         m_state.telemetry.usb_queued_blocks.store(fb_q);
         m_state.telemetry.usb_ring_capacity.store(fb_cap);
@@ -1051,7 +1030,7 @@ void AudioCapture::CaptureLoop() {
                             stream_opened = InitializeWasapiClient(
                                 cap_dev,
                                 0, // Recording endpoint MUST NOT pass AUDCLNT_STREAMFLAGS_LOOPBACK
-                                300000, // 30 ms
+                                1000000, // 100 ms shared capture buffer headroom (0 extra latency, prevents overflow)
                                 &stream.client,
                                 &stream.capture,
                                 &stream.pwfx,
@@ -1194,11 +1173,15 @@ void AudioCapture::CaptureLoop() {
         m_asrc_integrator = 0.0;
         m_asrc_ppm = 0.0;
         m_last_fb_poll_tick = 0;
+        m_state.telemetry.asrc_drift_ppm.store(0.0f);
         m_surround_shaper.Configure(rr.target_rate);
         m_surround_shaper.Reset();
         m_last_shaper_mode = 0;
-        m_active_shift_code = 0u;
-        m_shift_hold_blocks = 0u;
+        m_usb_budget.Reset();
+        m_was_in_silence_standby = true;
+        m_stream_resume_tick_ms = 0ULL;
+        m_state.telemetry.last_queue_update_ms.store(0ULL, std::memory_order_release);
+        m_state.telemetry.usb_queued_blocks.store(0u, std::memory_order_relaxed);
 
         m_state.telemetry.capture_path.store(
             stream.is_vbcable_capture ? CapturePathMode::VBCABLE_CAPTURE : CapturePathMode::LOOPBACK
@@ -1290,12 +1273,16 @@ void AudioCapture::CaptureLoop() {
                 m_resampler.SetRateTrimPpm(0.0);
                 m_asrc_integrator = 0.0;
                 m_asrc_ppm = 0.0;
+                m_state.telemetry.asrc_drift_ppm.store(0.0f);
                 m_surround_shaper.Reset();
                 std::fill(m_lipsync_buf.begin(), m_lipsync_buf.end(), 0.0f);
                 m_lipsync_pos = 0u;
-                m_active_shift_code = 0u;
-                m_shift_hold_blocks = 0u;
+                m_usb_budget.Reset();
                 m_silent_blocks_streak = 0u;
+                m_was_in_silence_standby = true;
+                m_stream_resume_tick_ms = 0ULL;
+                m_state.telemetry.last_queue_update_ms.store(0ULL, std::memory_order_release);
+                m_state.telemetry.usb_queued_blocks.store(0u, std::memory_order_relaxed);
                 m_last_sweep_ch = -1;
                 frame_in_block = 0;
                 m_current_block_peak = 0.0f;
@@ -1365,14 +1352,16 @@ void AudioCapture::CaptureLoop() {
                     m_resampler.SetRateTrimPpm(0.0);
                     m_asrc_integrator = 0.0;
                     m_asrc_ppm = 0.0;
+                    m_state.telemetry.asrc_drift_ppm.store(0.0f);
                     m_surround_shaper.Reset();
                     std::fill(m_lipsync_buf.begin(), m_lipsync_buf.end(), 0.0f);
                     m_lipsync_pos = 0u;
-                    m_active_shift_code = 0u;
-                    m_shift_hold_blocks = 0u;
                     m_silent_blocks_streak = 0u;
                     frame_in_block = 0;
                     m_current_block_peak = 0.0f;
+                    m_state.telemetry.underrun_count.fetch_add(1);
+                    LogThrottled(LogLevel::LOG_WARN, "wasapi_discontinuity",
+                        "WASAPI capture data discontinuity detected (buffer overrun/glitch).");
                 }
 
                 bool is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || (pData == nullptr);
@@ -1381,10 +1370,15 @@ void AudioCapture::CaptureLoop() {
                     if (is_silent && m_silent_blocks_streak > silence_limit_loop) {
                         frame_in_block = 0;
                         m_current_block_peak = 0.0f;
+                        m_was_in_silence_standby = true;
+                        m_stream_resume_tick_ms = 0ULL;
                         m_asrc_integrator = 0.0;
                         m_asrc_ppm = 0.0;
                         m_resampler.SetRateTrimPpm(0.0);
+                        m_state.telemetry.asrc_drift_ppm.store(0.0f);
                         m_state.telemetry.throughput_kbs.store(0.0f);
+                        m_state.telemetry.last_queue_update_ms.store(0ULL, std::memory_order_release);
+                        m_state.telemetry.usb_queued_blocks.store(0u, std::memory_order_relaxed);
                         const ULONGLONG now_sil = GetTickCount64();
                         if (now_sil - last_meter_update_tick >= 30ULL) {
                             last_meter_update_tick = now_sil;
@@ -1401,6 +1395,7 @@ void AudioCapture::CaptureLoop() {
                             m_resampler_asrc_enabled = want_asrc;
                             m_asrc_integrator = 0.0;
                             m_asrc_ppm = 0.0;
+                            m_state.telemetry.asrc_drift_ppm.store(0.0f);
                         }
                         if (want_asrc && (now_tick - m_last_fb_poll_tick >= 20ULL)) {
                             m_last_fb_poll_tick = now_tick;
@@ -1408,10 +1403,12 @@ void AudioCapture::CaptureLoop() {
                             uint16_t fb_cap = 0;
                             uint8_t fb_flags = 0;
                             ULONGLONG fb_age = 0;
-                            if (m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age) &&
+                            ULONGLONG fb_rx_ms = 0;
+                            if (m_transport.PollFeedback(fb_q, fb_cap, fb_flags, fb_age, &fb_rx_ms) &&
                                 fb_cap >= 32u && fb_age < 250ULL && (fb_flags & HT306_FB_FLAG_STREAMING)) {
-                                m_state.telemetry.usb_queued_blocks.store(fb_q);
-                                m_state.telemetry.usb_ring_capacity.store(fb_cap);
+                                m_state.telemetry.usb_queued_blocks.store(fb_q, std::memory_order_relaxed);
+                                m_state.telemetry.usb_ring_capacity.store(fb_cap, std::memory_order_relaxed);
+                                m_state.telemetry.last_queue_update_ms.store(fb_rx_ms, std::memory_order_release);
                                 const double target = 0.5 * static_cast<double>(fb_cap);
                                 const double err = target - static_cast<double>(fb_q);
                                 m_asrc_integrator = (std::clamp)(m_asrc_integrator + err * 0.08, -300.0, 300.0);

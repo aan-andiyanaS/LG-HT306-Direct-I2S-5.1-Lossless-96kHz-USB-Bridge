@@ -704,15 +704,15 @@ static void TestBitDepthQuantizerAndCodecRoundTrip() {
                 EXPECT_TRUE(quant_pcm[i] == 0, "Silence sample must stay 0 after quantization");
             }
 
-            const uint8_t sc = ComputeExperimentCodecShiftCode(bits);
-            const uint8_t flags = static_cast<uint8_t>(
-                HT306_FLAG_BITDEPTH_24 | HT306_FLAG_RATE_96KHZ | HT306_FLAG_ENCODE_SHIFT(sc));
+            const uint8_t fine_sb = ComputeFineShiftBits(bits);
+            const uint8_t flags = static_cast<uint8_t>(HT306_FLAG_BITDEPTH_24 | HT306_FLAG_RATE_96KHZ);
             size_t enc_len = 0;
-            HT306_CodecStatus_t st = ht306_lossless_encode_frame_flags(
+            HT306_CodecStatus_t st = ht306_lossless_encode_frame_shifted(
                 quant_pcm,
                 HT306_SUBFRAME_SAMPLES,
                 static_cast<uint8_t>(bits),
                 flags,
+                fine_sb,
                 pkt,
                 sizeof(pkt),
                 &enc_len
@@ -818,6 +818,147 @@ void TestAppStateLogging() {
     std::printf("[PASS] TestAppStateLogging\n");
 }
 
+void TestAdaptiveUsbBudgetController() {
+    AdaptiveUsbBudgetController ctrl;
+
+    // 1. 48 kHz continuous 24-bit verbatim (~857.4 KB/s < 960 KB/s) stays locked at 24-bit (shift 0)
+    for (int i = 0; i < 400; ++i) {
+        ctrl.UpdateAfterEncode(48000u, 857.4f, 64u, true, 1000ULL + static_cast<uint64_t>(i));
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 0u && ctrl.wire_debt_bytes == 0.0f,
+                "48 kHz continuous 24-bit verbatim stays locked at 24-bit with zero wire debt");
+
+    // 2. 96 kHz short transient burst (20 ms = 40 blocks @ 1200 KB/s) stays in 24-bit (debt ~4.9 KB < 8 KB)
+    ctrl.Reset();
+    for (int i = 0; i < 200; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 880.0f, 64u, true);
+    }
+    for (int i = 0; i < 40; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 1200.0f, 60u, true);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 0u && ctrl.wire_debt_bytes < AdaptiveUsbBudgetController::kWireDebtStepDownBytes,
+                "96 kHz 20 ms transient burst absorbed in 24-bit by VBV leaky bucket & EWMA");
+
+    // 3. 96 kHz sustained LFE burst (1200 KB/s) steps down bit 1 in ~34 ms (75 blocks),
+    //    and continuing 1120 KB/s steps down bit 2 within ~45 ms (90 blocks) after 40 ms cooldown
+    ctrl.Reset();
+    for (int i = 0; i < 75; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 1200.0f, 52u, true);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 1u,
+                "96 kHz LFE burst steps down bit 1 within ~34 ms via VBV wire debt (960/8KB)");
+    for (int i = 0; i < 90; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 1120.0f, 52u, true);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "Continuing overload steps down bit 2 within ~45 ms after 40 ms cooldown");
+
+    // 4. Deadband (915..960 KB/s, zero debt, Q>=24, no stall) holds rock-solid with zero oscillation
+    ctrl.Reset();
+    ctrl.active_shift_bits = 2u; // 22-bit
+    ctrl.ewma_kbs = 940.0f;
+    ctrl.ewma_initialized = true;
+    for (int i = 0; i < 2000; ++i) {
+        EXPECT_TRUE(!ctrl.ShouldProbeStepUp(96000u, 50u, true, false),
+                    "Deadband never probes step-up while EWMA is 940 KB/s");
+        ctrl.UpdateAfterEncode(96000u, 945.0f, 50u, true);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "Deadband holds 22-bit steady for 1+ second without chattering");
+
+    // 5. Predictive step-up (<915 KB/s for 1500 ms = 3000 blocks, wire_debt <= 1 KB, Q>=42, no stall)
+    ctrl.Reset();
+    ctrl.active_shift_bits = 2u;
+    ctrl.ewma_kbs = 905.0f;
+    ctrl.ewma_initialized = true;
+    for (int i = 0; i < 3005; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 900.0f, 56u, true, 0ULL, false, 0ULL);
+    }
+    EXPECT_TRUE(ctrl.ShouldProbeStepUp(96000u, 56u, true, false),
+                "Green zone (<915 KB/s for 1500 ms, Q>=42, no stall) triggers calm predictive probe");
+    EXPECT_TRUE(!ctrl.EvaluateStepUpCandidate(96000u, 960.0f),
+                "Predictive check rejects step-up when candidate > 950 KB/s");
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "Rejected step-up keeps current bit depth steady");
+
+    for (int i = 0; i < 1520; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 900.0f, 58u, true);
+    }
+    EXPECT_TRUE(ctrl.ShouldProbeStepUp(96000u, 58u, true, false),
+                "Green zone re-triggers after 750 ms backoff when EWMA < 915 KB/s");
+    EXPECT_TRUE(ctrl.EvaluateStepUpCandidate(96000u, 945.0f) && ctrl.ActiveShiftBits() == 1u,
+                "Predictive check accepts candidate <= 950 KB/s (22 -> 23 bit)");
+
+    // 6. Low-bitrate floor guard (<700 / <650 KB/s) & kMaxAutoShiftBits=8 (16-bit floor)
+    ctrl.Reset();
+    ctrl.active_shift_bits = 4u; // 20-bit
+    ctrl.ewma_kbs = 500.0f;
+    ctrl.ewma_initialized = true;
+    for (int i = 0; i < 100; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 500.0f, 8u, true, 2000ULL + static_cast<uint64_t>(i), true, 3000ULL + static_cast<uint64_t>(i));
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 4u && !ctrl.IsEmergency(8u, true, 2100ULL, true, 3100ULL),
+                "Low bitrate (<650 KB/s) never drops bit depth even on transient Q<12 or TX stall");
+
+    ctrl.Reset();
+    ctrl.active_shift_bits = 8u; // 16-bit floor
+    ctrl.ewma_kbs = 1200.0f;
+    ctrl.ewma_initialized = true;
+    ctrl.UpdateAfterEncode(96000u, 1200.0f, 4u, true, 4000ULL, true, 4000ULL);
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 8u,
+                "Auto bit-depth never drops below 16-bit (kMaxAutoShiftBits = 8)");
+
+    // 7. Emergency protection vs resume-grace, frozen 1-Hz CDC, cooldown, and deduplicated TX stall
+    ctrl.Reset();
+    ctrl.active_shift_bits = 0u;
+    ctrl.ewma_kbs = 1000.0f;
+    ctrl.ewma_initialized = true;
+    ctrl.UpdateAfterEncode(96000u, 1000.0f, 4u, false, 0ULL, false, 0ULL); // resume grace: has_q=false
+    EXPECT_TRUE(!ctrl.IsEmergency(4u, false, 0ULL, false, 0ULL) && ctrl.ActiveShiftBits() == 0u,
+                "Resume/prefill grace (has_q=false, Q=4) keeps 24-bit purity");
+
+    // Frozen 1-Hz [VU 5.1] reading (same queue_ts_ms=5000ULL) may step down AT MOST ONCE across 500 ms!
+    for (int i = 0; i < 1000; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 950.0f, 10u, true, 5000ULL);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 1u,
+                "Frozen 1-Hz Direct Studio Q<12 reading steps down at most once without open-loop runaway");
+
+    // Moderate bus Q<24 with fresh timestamps obeys 120 ms (240-block @ 96k) cooldown strictly
+    ctrl.UpdateAfterEncode(96000u, 950.0f, 20u, true, 6000ULL);
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "Fresh Q<24 triggers 1-bit moderate step-down (with 120 ms cooldown)");
+    for (int i = 0; i < 239; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 950.0f, 20u, true, 6001ULL + static_cast<uint64_t>(i));
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "120 ms (240-block) cooldown holds steady right up to block 239");
+    ctrl.UpdateAfterEncode(96000u, 950.0f, 20u, true, 6300ULL);
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 3u,
+                "Step-down resumes cleanly once 120 ms cooldown expires and fresh Q<24 arrives");
+
+    // Cumulative QPC TX backpressure stall acts once per tx_stall_ts_ms event
+    ctrl.Reset();
+    ctrl.active_shift_bits = 0u;
+    ctrl.ewma_kbs = 1000.0f;
+    ctrl.ewma_initialized = true;
+    for (int i = 0; i < 200; ++i) {
+        ctrl.UpdateAfterEncode(96000u, 1000.0f, 50u, true, 0ULL, true, 7000ULL);
+    }
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 1u,
+                "Single blocking TX stall event (tx_stall_ts=7000) steps down 1 bit cleanly once");
+
+    ctrl.Reset();
+    ctrl.active_shift_bits = 0u;
+    ctrl.ewma_kbs = 1080.0f;
+    ctrl.ewma_initialized = true;
+    ctrl.UpdateAfterEncode(96000u, 1120.0f, 50u, true, 0ULL, true, 8000ULL);
+    EXPECT_TRUE(ctrl.ActiveShiftBits() == 2u,
+                "Severe TX stall emergency (EWMA > 1020 KB/s) steps down 2 bits quickly");
+
+    std::printf("[PASS] TestAdaptiveUsbBudgetController\n");
+}
+
 int main() {
     TestResolveTargetSampleRate();
     TestFloatToInt32Safe();
@@ -834,6 +975,7 @@ int main() {
     TestBitDepthQuantizerAndCodecRoundTrip();
     TestOutputTopologyAndTimeAlignment();
     TestAppStateLogging();
+    TestAdaptiveUsbBudgetController();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED: %d assertions failed\n", g_failures);

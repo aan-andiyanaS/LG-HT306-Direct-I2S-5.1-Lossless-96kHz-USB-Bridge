@@ -10,11 +10,14 @@
 #include "pico/bootrom.h"
 #include "hardware/clocks.h"
 #include "hardware/sync.h"
+#include "hardware/irq.h"
 #include "tusb.h"
 #define HT306_MAIN_RAM_FUNC(fn) __not_in_flash_func(fn)
+#define HT306_MAIN_NOINLINE_RAM_FUNC(fn) __no_inline_not_in_flash_func(fn)
 #define HT306_MAIN_DMB() __dmb()
 #else
 #define HT306_MAIN_RAM_FUNC(fn) fn
+#define HT306_MAIN_NOINLINE_RAM_FUNC(fn) fn
 #define HT306_MAIN_DMB() ((void)0)
 #endif
 
@@ -49,6 +52,7 @@ static volatile HT306_StatusLed_t g_core1_led_req = HT306_STATUS_STANDBY_BLUE;
 
 /* Status CDC Serial Monitor (diperbarui Core 0): skip scan VU Core 1 saat headless */
 static volatile bool g_cdc_connected = false;
+static volatile uint32_t g_codec_err_count = 0U;
 
 uint32_t HT306_MAIN_RAM_FUNC(ht306_usb_packet_queue_free_slots)(void) {
     uint32_t used = (uint32_t)(g_pkt_write_count - g_pkt_read_count);
@@ -129,6 +133,7 @@ static void HT306_MAIN_RAM_FUNC(ht306_core1_lossless_worker)(void) {
 
                 g_core1_led_req = is_96k ? HT306_STATUS_MODE_96K_PURPLE : HT306_STATUS_MODE_48K_GREEN;
             } else {
+                __atomic_fetch_add(&g_codec_err_count, 1U, __ATOMIC_RELAXED);
                 g_core1_led_req = HT306_STATUS_ERROR_RED;
             }
         }
@@ -181,22 +186,15 @@ static const char *ht306_sample_rate_label(uint32_t rate_hz) {
     return "48kHz";
 }
 
-static const char *ht306_vu_meter_bar(uint32_t peak) {
-    /* Skala representasi visual 6 segmen non-linear (dB-scaled):
-     * Segment 1 (>= -42 dBFS): 16777216U (audible ambient/background)
-     * Segment 2 (>= -30 dBFS): 67108864U (soft dialogue/music)
-     * Segment 3 (>= -18 dBFS): 268435456U (nominal music/dialogue)
-     * Segment 4 (>= -10 dBFS): 671088640U (strong dynamic content)
-     * Segment 5 (>= -4 dBFS) : 1342177280U (loud climax/bass)
-     * Segment 6 (>= -1 dBFS) : 1932735283U (peak / near 0 dBFS clipping)
-     */
-    if (peak >= 1932735283U) return "██████";
-    if (peak >= 1342177280U) return "█████░";
-    if (peak >=  671088640U) return "████░░";
-    if (peak >=  268435456U) return "███░░░";
-    if (peak >=   67108864U) return "██░░░░";
-    if (peak >=   16777216U) return "█░░░░░";
-    return "░░░░░░";
+static const char *HT306_MAIN_RAM_FUNC(ht306_vu_meter_bar)(uint32_t peak) {
+    /* Skala representasi visual 6 segmen ASCII 1-byte (hemat 50% trafik USB CDC IN) */
+    if (peak >= 1932735283U) return "######";
+    if (peak >= 1342177280U) return "#####-";
+    if (peak >=  671088640U) return "####--";
+    if (peak >=  268435456U) return "###---";
+    if (peak >=   67108864U) return "##----";
+    if (peak >=   16777216U) return "#-----";
+    return "------";
 }
 
 static void ht306_enter_bootsel_safe(void) {
@@ -209,25 +207,8 @@ static void ht306_enter_bootsel_safe(void) {
     reset_usb_boot(0, 0);
 }
 
-int main(void) {
-    /* 0. Setel sys_clk = 147.428571 MHz (1032 MHz / 7 / 1) untuk divider PIO I2S integer murni (12 @ 96k, 24 @ 48k) */
-    set_sys_clock_pll(1032000000U, 7U, 1U);
-
-    /* 1. Inisialisasi pin kontrol HT306 (MUX GP8 HIGH, REMOCON GP9 Hi-Z, PIO1 WS2812 GP16) */
-    ht306_control_init();
-
-    /* 2. Inisialisasi mesin PIO0 4-Lane I2S & DMA Ping-Pong pada 48 kHz (auto-switch ke 96 kHz saat paket 96k tiba) */
-    bool i2s_ok = ht306_i2s_engine_init(HT306_SAMPLE_RATE_48000);
-
-    /* 3. Inisialisasi TinyUSB Device Stack (CDC Serial + Vendor Bulk) */
-    tusb_init();
-
-    /* 4. Jalankan Core 1 khusus Lossless Unpacker HANYA jika engine I2S berhasil diinisialisasi */
-    if (i2s_ok) {
-        multicore_launch_core1(ht306_core1_lossless_worker);
-    }
-
-    /* 5. Loop utama Core 0: Melayani USB, LED single-owner, & Diagnostik CDC */
+static void HT306_MAIN_NOINLINE_RAM_FUNC(ht306_core0_loop)(bool i2s_ok) {
+    /* 5. Loop utama Core 0 (SRAM-resident): Melayani USB, LED single-owner, & Diagnostik CDC */
     bool banner_sent = false;
     bool is_streaming = false;
     uint32_t last_heartbeat_ms = 0U;
@@ -350,9 +331,9 @@ int main(void) {
                 }
             }
 
-            /* Visualisasi VU meter 6-kanal periodik setiap ~250 ms (4 Hz) saat streaming aktif */
+            /* Visualisasi VU meter 6-kanal periodik setiap ~500 ms (2 Hz); tunda bila Bulk OUT RX sedang sibuk */
             if (is_streaming) {
-                if (now_ms - last_vu_ms >= 250U) {
+                if ((now_ms - last_vu_ms >= 500U) && (tud_vendor_available() == 0U)) {
                     last_vu_ms = now_ms;
 
                     uint32_t peaks[HT306_NUM_CHANNELS];
@@ -362,9 +343,10 @@ int main(void) {
 
                     HT306_I2SStats_t stats;
                     ht306_i2s_get_stats(&stats);
+                    uint32_t codec_errs = __atomic_load_n(&g_codec_err_count, __ATOMIC_RELAXED);
 
                     ht306_usb_log_printf(
-                        "[VU 5.1] FL:[%s] FR:[%s] C:[%s] LFE:[%s] SL:[%s] SR:[%s] | Rate: %s | Pkts: %lu | U:%lu O:%lu Q:%lu\r\n",
+                        "[VU 5.1] FL:[%s] FR:[%s] C:[%s] LFE:[%s] SL:[%s] SR:[%s] | Rate: %s | Pkts: %lu | U:%lu O:%lu Q:%lu Err:%lu\r\n",
                         ht306_vu_meter_bar(peaks[0]),
                         ht306_vu_meter_bar(peaks[1]),
                         ht306_vu_meter_bar(peaks[2]),
@@ -375,7 +357,8 @@ int main(void) {
                         (unsigned long)current_pkt,
                         (unsigned long)stats.underrun_count,
                         (unsigned long)stats.overrun_count,
-                        (unsigned long)(stats.buffered_frames / HT306_DMA_BLOCK_FRAMES)
+                        (unsigned long)(stats.buffered_frames / HT306_DMA_BLOCK_FRAMES),
+                        (unsigned long)codec_errs
                     );
                 }
                 last_heartbeat_ms = now_ms;
@@ -402,7 +385,28 @@ int main(void) {
             cdc_last_was_cr = false;
         }
     }
+}
 
+int main(void) {
+    /* 0. Setel sys_clk = 147.428571 MHz (1032 MHz / 7 / 1) untuk divider PIO I2S integer murni (12 @ 96k, 24 @ 48k) */
+    set_sys_clock_pll(1032000000U, 7U, 1U);
+
+    /* 1. Inisialisasi pin kontrol HT306 (MUX GP8 HIGH, REMOCON GP9 Hi-Z, PIO1 WS2812 GP16) */
+    ht306_control_init();
+
+    /* 2. Inisialisasi mesin PIO0 4-Lane I2S & DMA Ping-Pong pada 48 kHz (auto-switch ke 96 kHz saat paket 96k tiba) */
+    bool i2s_ok = ht306_i2s_engine_init(HT306_SAMPLE_RATE_48000);
+
+    /* 3. Inisialisasi TinyUSB Device Stack (CDC Serial + Vendor Bulk) dengan USBCTRL_IRQ prioritas tertinggi */
+    tusb_init();
+    irq_set_priority(USBCTRL_IRQ, PICO_HIGHEST_IRQ_PRIORITY);
+
+    /* 4. Jalankan Core 1 khusus Lossless Unpacker HANYA jika engine I2S berhasil diinisialisasi */
+    if (i2s_ok) {
+        multicore_launch_core1(ht306_core1_lossless_worker);
+    }
+
+    ht306_core0_loop(i2s_ok);
     return 0;
 }
 #endif

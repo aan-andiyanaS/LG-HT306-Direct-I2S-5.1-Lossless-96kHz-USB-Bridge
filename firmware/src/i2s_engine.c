@@ -75,6 +75,9 @@ static bool              g_chan_holds_ramp[2] = { false, false };
 static HT306_PlayState_t g_play_state = HT306_PLAY_IDLE;
 static uint8_t           g_rate_silence_remaining = 0U;
 static uint32_t          g_pending_switch_rate = HT306_SAMPLE_RATE_48000;
+static bool              g_underrun_recovery = false;
+static bool              g_need_fade_in = false;
+static uint32_t          g_idle_empty_blocks = 0U;
 
 static HT306_ClkDiv_t          g_clkdiv_48k    = { 24U, 0U };
 static HT306_ClkDiv_t          g_clkdiv_96k    = { 12U, 0U };
@@ -153,6 +156,45 @@ void HT306_I2S_RAM_FUNC(ht306_interleave_4lanes_to_pio_words)(
     uint32_t pio_words_out[4])
 {
     ht306_interleave_4lanes_inline(lane0_sample32, lane1_sample32, lane2_sample32, lane3_sample32, pio_words_out);
+}
+
+static inline uint32_t ht306_extract_lane_from_pio_inline(const uint32_t pio_words_in[4], uint32_t lane) {
+    uint32_t sample = 0U;
+    for (uint32_t b = 0U; b < 4U; ++b) {
+        uint32_t w = pio_words_in[b] >> lane;
+        uint32_t byte_val = ((w & 0x00000001U) << 7U)
+                          | ((w & 0x00000010U) << 2U)
+                          | ((w & 0x00000100U) >> 3U)
+                          | ((w & 0x00001000U) >> 8U)
+                          | ((w & 0x00010000U) >> 13U)
+                          | ((w & 0x00100000U) >> 18U)
+                          | ((w & 0x01000000U) >> 23U)
+                          | ((w & 0x10000000U) >> 28U);
+        sample |= (byte_val << ((3U - b) * 8U));
+    }
+    return sample;
+}
+
+uint32_t HT306_I2S_RAM_FUNC(ht306_i2s_extract_lane_from_pio)(const uint32_t pio_words_in[4], uint32_t lane) {
+    return ht306_extract_lane_from_pio_inline(pio_words_in, lane);
+}
+
+void HT306_I2S_RAM_FUNC(ht306_i2s_build_fade_in_block)(const uint32_t *ring_block_in, uint32_t *ramp_block_out) {
+    /* Linear fade-in 48 frame (0 -> ~0.9997) dalam fixed-point Q16 murni (0 float, 0 Flash) */
+    for (uint32_t n = 0U; n < HT306_DMA_BLOCK_FRAMES; ++n) {
+        int64_t scale_q16 = (int64_t)(n * 1394U);
+        const uint32_t *src = &ring_block_in[n * HT306_I2S_WORDS_PER_FRAME];
+        uint32_t *dst = &ramp_block_out[n * HT306_I2S_WORDS_PER_FRAME];
+        for (uint32_t half = 0U; half < 2U; ++half) {
+            const uint32_t *s_half = &src[half * 4U];
+            uint32_t scaled[3];
+            for (uint32_t lane = 0U; lane < 3U; ++lane) {
+                int32_t raw = (int32_t)ht306_extract_lane_from_pio_inline(s_half, lane);
+                scaled[lane] = (uint32_t)((int32_t)(((int64_t)raw * scale_q16) >> 16));
+            }
+            ht306_interleave_4lanes_inline(scaled[0], scaled[1], scaled[2], 0U, &dst[half * 4U]);
+        }
+    }
 }
 
 bool HT306_I2S_RAM_FUNC(ht306_i2s_ring_has_space)(void) {
@@ -365,6 +407,8 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
             src = g_ramp_block;
             holds_ramp = true;
         }
+        g_underrun_recovery = false;
+        g_idle_empty_blocks = 0U;
         g_play_state = HT306_PLAY_IDLE;
         goto commit_dma;
     }
@@ -380,6 +424,8 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
                                         g_active_clkdiv.div_int, g_active_clkdiv.div_frac8);
             g_pll_trim_state = 0;
             g_active_rate = (uint32_t)target;
+            g_underrun_recovery = false;
+            g_idle_empty_blocks = 0U;
             g_play_state = HT306_PLAY_IDLE;
         }
         goto commit_dma;
@@ -413,10 +459,24 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
             goto commit_dma;
         }
 
-        /* 4. Alur playback normal & pre-fill watermark */
+        /* 4. Alur playback normal & pre-fill watermark (cold-start 64 blok, recovery pasca-underrun 16 blok) */
         if (g_play_state == HT306_PLAY_IDLE) {
-            if (!ramp_in_flight && queued >= HT306_PREFILL_WATERMARK_BLOCKS) {
+            if (queued == 0U) {
+                if (g_idle_empty_blocks < 512U) {
+                    g_idle_empty_blocks++;
+                }
+                if (g_idle_empty_blocks >= 200U) {
+                    g_underrun_recovery = false;
+                }
+            }
+            uint32_t refill_target = g_underrun_recovery
+                                   ? HT306_UNDERRUN_REFILL_BLOCKS
+                                   : HT306_PREFILL_WATERMARK_BLOCKS;
+            if (!ramp_in_flight && queued >= refill_target) {
                 g_play_state = HT306_PLAY_ACTIVE;
+                g_underrun_recovery = false;
+                g_idle_empty_blocks = 0U;
+                g_need_fade_in = true;
             } else {
                 goto commit_dma;
             }
@@ -424,7 +484,15 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
 
         if (queued > 0U) {
             uint32_t ring_idx = q & HT306_RING_BUFFER_MASK;
-            src = g_pio_ring_buffer[ring_idx];
+            if (g_need_fade_in && !ramp_in_flight) {
+                ht306_i2s_build_fade_in_block(g_pio_ring_buffer[ring_idx], g_ramp_block);
+                src = g_ramp_block;
+                holds_ramp = true;
+                g_need_fade_in = false;
+            } else {
+                src = g_pio_ring_buffer[ring_idx];
+                g_need_fade_in = false;
+            }
             for (uint32_t ch = 0U; ch < 6U; ++ch) {
                 g_last_pcm32[ch] = g_ring_block_last_pcm[ring_idx][ch];
             }
@@ -436,7 +504,7 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
                 ht306_pll_adjust_symmetrical(queued - 1U);
             }
         } else {
-            /* Underrun: reset PLL ke nominal + kirim soft-ramp fade-out 48 frame bila non-zero */
+            /* Underrun: reset PLL ke nominal + fast-refill 16 blok + kirim soft-ramp fade-out 48 frame bila non-zero */
             g_stat_underrun_count = g_stat_underrun_count + 1U;
             if (g_pll_trim_state != 0) {
                 g_pll_trim_state = 0;
@@ -447,6 +515,8 @@ static void __not_in_flash_func(ht306_dma_reload_channel)(int chan_idx, uint dma
                 src = g_ramp_block;
                 holds_ramp = true;
             }
+            g_underrun_recovery = true;
+            g_idle_empty_blocks = 0U;
             g_play_state = HT306_PLAY_IDLE;
         }
     }
@@ -581,6 +651,9 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate) {
     g_play_state = HT306_PLAY_IDLE;
     g_rate_silence_remaining = 0U;
     g_pending_switch_rate = (uint32_t)initial_rate;
+    g_underrun_recovery = false;
+    g_need_fade_in = false;
+    g_idle_empty_blocks = 0U;
     g_pll_trim_state = 0;
 
     /* 1. Muat program assembly PIO `i2s_multi_4lane` ke memori instruksi PIO0 */
@@ -654,7 +727,8 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate) {
     dma_channel_set_irq0_enabled((uint)g_dma_chan_a, true);
     dma_channel_set_irq0_enabled((uint)g_dma_chan_b, true);
     irq_set_exclusive_handler(DMA_IRQ_0, ht306_dma_irq_handler);
-    irq_set_priority(DMA_IRQ_0, PICO_HIGHEST_IRQ_PRIORITY);
+    /* Beri USBCTRL_IRQ prioritas lebih tinggi agar ramp 40 us di DMA_IRQ_0 tidak menunda USB RX */
+    irq_set_priority(DMA_IRQ_0, PICO_HIGHEST_IRQ_PRIORITY + 0x20U);
     irq_set_enabled(DMA_IRQ_0, true);
 
     /* 6. Aktifkan DMA dan State Machine PIO0 */
@@ -665,7 +739,7 @@ bool ht306_i2s_engine_init(HT306_SampleRate_t initial_rate) {
     return true;
 }
 
-void ht306_i2s_get_stats(HT306_I2SStats_t *stats_out) {
+void HT306_I2S_RAM_FUNC(ht306_i2s_get_stats)(HT306_I2SStats_t *stats_out) {
     if (stats_out != NULL) {
         uint32_t q = g_dma_queued_blocks;
         HT306_MEMORY_BARRIER();

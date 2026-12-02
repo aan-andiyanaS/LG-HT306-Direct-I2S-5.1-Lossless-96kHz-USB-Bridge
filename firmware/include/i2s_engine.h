@@ -30,7 +30,8 @@ extern "C" {
 #define HT306_DMA_BLOCK_FRAMES         48U   /* 0.5 ms pada 96 kHz, 1.0 ms pada 48 kHz */
 #define HT306_RING_BUFFER_BLOCKS       128U  /* Power-of-2: 128 blok (64 ms @ 96 kHz / 128 ms @ 48 kHz) */
 #define HT306_RING_BUFFER_MASK         (HT306_RING_BUFFER_BLOCKS - 1U)
-#define HT306_PREFILL_WATERMARK_BLOCKS 64U   /* Pre-fill 64 blok (tengah ring 128: 32 ms @ 96 kHz / 64 ms @ 48 kHz) */
+#define HT306_PREFILL_WATERMARK_BLOCKS 64U   /* Pre-fill 64 blok saat cold-start (tengah ring 128) */
+#define HT306_UNDERRUN_REFILL_BLOCKS   16U   /* Fast recovery 16 blok (8 ms @ 96k / 16 ms @ 48k) pasca underrun */
 
 /**
  * Mode Frekuensi Sampling I2S
@@ -99,6 +100,12 @@ void ht306_interleave_4lanes_to_pio_words(
     uint32_t lane3_sample32,
     uint32_t pio_words_out[4]
 );
+
+/**
+ * Ekstraksi kebalikan dari 4 word PIO ter-interleave untuk 1 lane (0..3) dan builder blok fade-in Q16.
+ */
+uint32_t ht306_i2s_extract_lane_from_pio(const uint32_t pio_words_in[4], uint32_t lane);
+void ht306_i2s_build_fade_in_block(const uint32_t *ring_block_in, uint32_t *ramp_block_out);
 
 /**
  * Menulis array sampel 6-channel (FL, FR, C, LFE, SL, SR) 32-bit MSB-aligned ke dalam Ring Buffer DMA.

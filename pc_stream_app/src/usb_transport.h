@@ -23,7 +23,17 @@ public:
     bool RebootBootsel();
 
     bool WritePacket(const uint8_t* data, size_t length);
-    bool PollFeedback(uint16_t& queued_blocks, uint16_t& ring_capacity, uint8_t& flags, ULONGLONG& age_ms);
+    size_t GetPendingTxSlots();
+    ULONGLONG GetLastTxStallMs() const {
+        return m_last_tx_stall_ms.load(std::memory_order_acquire);
+    }
+    bool PollFeedback(
+        uint16_t& queued_blocks,
+        uint16_t& ring_capacity,
+        uint8_t& flags,
+        ULONGLONG& age_ms,
+        ULONGLONG* out_rx_ms = nullptr
+    );
 
     // Background monitoring thread (heartbeat / connection watchdog)
     void StartWorker();
@@ -37,7 +47,7 @@ public:
     void HandleSystemResume();
 
 private:
-    static constexpr size_t kAsyncTxSlots = 4;
+    static constexpr size_t kAsyncTxSlots = 8;
 
     struct AsyncTxSlot {
         std::vector<uint8_t> buf;
@@ -72,7 +82,10 @@ private:
     uint16_t m_fb_queued_blocks = 0;
     uint16_t m_fb_ring_capacity = 0;
     uint8_t m_fb_flags = 0;
-    ULONGLONG m_fb_last_rx_ms = 0;
+    std::atomic<ULONGLONG> m_fb_last_rx_ms{0};
+    std::atomic<ULONGLONG> m_last_tx_stall_ms{0};
+    LARGE_INTEGER m_qpc_freq{};
+    int64_t m_tx_wait_debt_us = 0;
 
     // CDC ACM Serial telemetry handle and buffers
     HANDLE m_serial_handle = INVALID_HANDLE_VALUE;

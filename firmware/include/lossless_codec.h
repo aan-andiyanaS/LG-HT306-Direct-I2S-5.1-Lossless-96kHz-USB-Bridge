@@ -44,9 +44,13 @@ typedef enum {
 #define HT306_FLAG_SHIFT_SHIFT        5U         /* Bit 5..7: wasted-bits / dynamic right-shift code (shift_bits = code * 2) */
 #define HT306_FLAG_SHIFT_MASK         (0x07U << HT306_FLAG_SHIFT_SHIFT)
 #define HT306_FLAG_ENCODE_SHIFT(code) ((uint8_t)(((uint8_t)(code) & 0x07U) << HT306_FLAG_SHIFT_SHIFT))
-#define HT306_RICE_K_MASK             0x1FU      /* Bit 0..4 dari rice_k[ch] */
+#define HT306_RICE_K_MASK             0x1FU      /* Bit 0..4 dari rice_k[ch] (nilai valid 0..30; 0x7F = silent channel) */
 #define HT306_PRED_ORDER_SHIFT        5U         /* Bit 5..6 dari rice_k[ch]: 0=O4, 1=O1, 2=O2, 3=O0 */
 #define HT306_PRED_ORDER_MASK         (0x03U << HT306_PRED_ORDER_SHIFT)
+#define HT306_RICE_SILENT_CH          0x7FU      /* Bits [6:0] == 0x7F: channel bernilai 0 penuh (0 anchor & 0 Rice bits) */
+#define HT306_RICE_FINE_SHIFT_BIT     0x80U      /* Bit-7 rice_k[0]: +1 bit fine right-shift (steps 1-bit: 0..15) */
+#define HT306_RICE_SIDE_FRONT_BIT     0x80U      /* Bit-7 rice_k[1]: FR = lossless Mid-Side delta (FR - FL) mod 24-bit */
+#define HT306_RICE_SIDE_SURR_BIT      0x80U      /* Bit-7 rice_k[5]: SR = lossless Mid-Side delta (SR - SL) mod 24-bit */
 #define HT306_FLAG_SUPPORTED_MASK     (HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24 | \
                                        HT306_FLAG_BITDEPTH_32 | HT306_FLAG_VERBATIM_RAW | \
                                        HT306_FLAG_SHIFT_MASK)
@@ -65,7 +69,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  sequence;                        /* Offset 4    : Nomor urut paket (0..255) untuk deteksi drop */
     uint8_t  flags;                           /* Offset 5    : Kombinasi HT306_FLAG_* */
     uint8_t  num_frames;                      /* Offset 6    : Jumlah sampel per channel dalam paket (default: 48) */
-    uint8_t  rice_k[HT306_NUM_CHANNELS];      /* Offset 7..12: [4:0]=Rice k (0..30), [6:5]=pred_order (O4/O1/O2/O0), [7]=0 */
+    uint8_t  rice_k[HT306_NUM_CHANNELS];      /* Offset 7..12: [4:0]=Rice k (0..30), [6:5]=pred_order, 0x7F=silent, [7]=ctrl */
     uint8_t  payload_crc8;                    /* Offset 13   : CRC-8 (poly 0x07) atas header[2..12] + seluruh payload */
 #if defined(_MSC_VER)
 } HT306_LosslessHeader_t;
@@ -81,6 +85,21 @@ _Static_assert(sizeof(HT306_LosslessHeader_t) == 14U, "HT306_LosslessHeader_t mu
 #endif
 
 #if !defined(PICO_BUILD) || defined(HT306_ENABLE_EMBEDDED_ENCODER)
+/**
+ * Mengemas (Encode) array PCM 24-bit (6 channel) dengan kontrol presisi right-shift 1-bit (0..15)
+ * serta optimasi lossless Mid-Side (FL/FR & SL/SR) dan skip channel hening (0-byte).
+ */
+HT306_CodecStatus_t ht306_lossless_encode_frame_shifted(
+    const int32_t *pcm_in,
+    uint8_t num_frames,
+    uint8_t sequence,
+    uint8_t flags,
+    uint8_t shift_bits,
+    uint8_t *packet_out,
+    size_t packet_out_cap,
+    size_t *packet_len_out
+);
+
 /**
  * Mengemas (Encode) array PCM 24-bit/32-bit interleaved (6 channel) dengan flag kustom.
  */

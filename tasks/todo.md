@@ -558,6 +558,19 @@ aw_st = transport.state; st = raw_st() if callable(raw_st) else raw_st).
        - `ht306_rp2350_zero.uf2` (`85.504 B`, `0` panggilan RAM→Flash di ELF), `ht306_desktop_app.exe` (`3.814.512 B`, `0` DLL MinGW eksternal), `build/ui/index.html` (`314.581 B`, `8/8` modul JS inline, `0` `<script src="js/">`, `node --check` & `bundle_ui.py --verify` `7/7 OK`), `test_lossless_codec.exe` `10/10 PASS`, `test_audio_rate_dsp.exe` `10/10 PASS` (`7,61 ms` 1s `192k→96k` 6ch), `verify_end_to_end.py` `6/6 PASS`, `audit_md_links.py` PASS, dan sanity inspection Opsi A **0 CRITICAL / 0 HIGH / 0 MEDIUM**. Layak masuk **Tahap C (Uji Meja Kerja LG HT306)** dengan protokol keselamatan fisik terlampir.
   - Files: `firmware/src/i2s_engine.c`, `firmware/src/usb_descriptors.c`, `firmware/include/lossless_codec.h`, `pc_stream_app/src/app_state.h`, `pc_stream_app/src/app_state.cpp`, `pc_stream_app/src/usb_transport.h`, `pc_stream_app/src/usb_transport.cpp`, `pc_stream_app/src/audio_policy_manager.cpp`, `pc_stream_app/src/main_webview.cpp`, `pc_stream_app/ui/views/tab_dashboard.html`, `pc_stream_app/ui/js/telemetry.js`, `pc_stream_app/tools/bundle_ui.py`, `tasks/todo.md`
 
+- [x] **Slice 39: Audit Codebase Utuh via `/graphify` & Pembaruan Dokumentasi Arsitektur + Diagram Mermaid Filter Pengaman**
+  - Acceptance:
+    1. **Rebuild Knowledge Graph (`/graphify` penuh dari `d0d4550f`):**
+       - Pemindaian 130 file (~374.212 kata), 64 file kode via AST (1.286 node, 2.856 edge) dan 66 file dokumen/mockup/skematik melalui 13 subagent paralel (`chunk_01..13`), menghasilkan **1.663 node**, **3.070 edge**, **108 komunitas** berlabel domain, **26 hyperedge**, `0` *unverified code node*, dan `0` *import cycle*.
+       - File output diperbarui: `graphify-out/GRAPH_REPORT.md`, `graphify-out/graph.json`, `graphify-out/graph.html`, `graphify-out/manifest.json`, `graphify-out/cost.json`.
+    2. **Pembaruan Dokumentasi Bilingual (`EN` & `ID`) Menyeluruh:**
+       - `docs/02_Lossless_96kHz_Codec_Specification.{id.,}md`: Dilengkapi arsitektur **Opsi B** (Mid-Side, Silent Skip `0x7F`, 1-bit Fine-Shift `0..15`, Packed Verbatim `32..10-bit`), peta bit `rice_k[0..5]`, **2 Diagram Mermaid** (Alur Kompresi Codec + Alur Filter Pengaman Lossless **Hybrid ABR `VBV/EWMA/BBA/QPC` & Mode Experiment**) dengan penjelasan teknis terstruktur per bagian.
+       - `docs/03_PIO_4Lane_I2S_and_DualCore_DMA.{id.,}md`: Dilengkapi `copy_to_ram`, `USBCTRL_IRQ` prioritas 0, `CFG_TUD_VENDOR_EPSIZE = 512U` (`wMaxPacketSize = 64 B`), `min_pkt_len = 14U`, `tud_vendor_tx_cb()`, Fast-Refill `16` blok, Fade-In `Q16` 48-sampel, dan **Diagram Mermaid Filter Sinkronisasi & Proteksi Hardware RP2350**.
+       - `docs/06_JRiver_Audio_Data_Topology.{id.,}md`: Ditambahkan **Seksi 6.5 (Diagram Mermaid Rantai Lengkap Filter DSP & Pengaman Audio PC)** mencakup `NormalizeChannelsTo6ChLinear`, `RateResampler6Ch` Blackman Sinc + Micro-ASRC, Biquad Butterworth `StudioSurroundShaper` (`24 Hz / 110 Hz / 120 Hz / 6,5 kHz / 12 kHz`) + *Haas* `15 ms`, `ApplyOutputTopology`, *Soft Limiter `tanh()`*, *Time-Alignment* (`0..25 ms`), *Lip-Sync* (`0..200 ms`), *Silence Gate* (`~600 ms`), dan `8-slot` Async WinUSB + pembaruan tabel pemetaan kode.
+       - `docs/05_PC_Audio_Bridge_PRD_and_Architecture.{id.,}md`, `docs/07_Complete_Architecture_and_Topology.{id.,}md`, `docs/08_Credits_and_Acknowledgments.{id.,}md`, & `README.{id.,}md`: Diselaraskan ke stack produksi C++17 `pc_stream_app`, Hallmark v2.0.0 Swiss Console 6-tab, `8-slot` WinUSB, Opsi B Hybrid ABR, dan ditambahkan indeks peta filter lintas dokumen (§7.7).
+    3. **Verifikasi Otomatis:** `verify_docs.py` (**14 file, 32 blok Mermaid, 201 tautan: 0 error**), `verify_end_to_end.py` (`[TEST 1A..5]` **LULUS 100%**), dan `ctest` (`AudioRateDspTests` **1/1 PASS**).
+  - Files: `README.md`, `README.id.md`, `docs/02_*.md`, `docs/03_*.md`, `docs/05_*.md`, `docs/06_*.md`, `docs/07_*.md`, `docs/08_*.md`, `graphify-out/*`, `tasks/todo.md`
+
 
 
 

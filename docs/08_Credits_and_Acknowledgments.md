@@ -51,7 +51,7 @@ This document records the foundational inspirations, architectural design ration
 | **Raspberry Pi Pico SDK** | v2.3.1 (BSD-3-Clause) | Core C/C++ firmware foundation, hardware abstraction layer (HAL), memory barriers, and dual-core synchronization primitives (`multicore_launch_core1`). |
 | **TinyUSB** | v0.18.0+ (MIT License) | Lightweight open-source USB device stack: Implements USB Composite Device (Vendor Bulk Pipe + CDC ACM Serial Monitor). |
 | **Microsoft OS 2.0 Descriptors** | Microsoft Standard | Embedded BOS & MS OS 2.0 platform registry descriptors enabling automatic Windows 10/11 PnP binding to `winusb.sys` without Zadig. |
-| **Custom Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Real-time lossless compression: FLAC Order-4 polynomial predictor + Zigzag mapping + adaptive Golomb-Rice coding with escape raw bits, ensuring USB Full-Speed throughput $< 880\text{ KB/s}$. |
+| **Custom Opsi B Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Real-time lossless compression: `Order-4/1/2/0` predictors + `0x7F` Silent Skip + Pairwise Mid-Side Stereo + `0..15` 1-bit Fine-Shift + Packed Verbatim (`32..10-bit`), paired with PC **Hybrid ABR** (`VBV 960 KB/s`, `EWMA`, `BBA`, `QPC TX Stall`) & `16-bit` safe floor. |
 | **PIO Assembly (`i2s_multi.pio`)** | Custom Assembly (Pico PIO) | 32-bit micro-instruction assembler program driving 4-lane synchronous I2S clocked precisely on the falling edge of BCK (`64 × Fs`). |
 | **Chained Ping-Pong DMA** | RP2350 Hardware DMA | Dual DMA channels configured in ping-pong circular chaining with silence block protection and micro-drift clock tracking ($\pm 0.02\%$). |
 
@@ -63,12 +63,12 @@ This document records the foundational inspirations, architectural design ration
 | :--- | :--- | :--- |
 | **C++17 Desktop Companion** | Native Win32 / C++17 | Standalone, thread-safe, high-performance host bridge with ultra-low memory overhead ($< 35\text{ MB}$ RAM) and zero third-party runtime baggage. |
 | **Windows Core Audio (WASAPI)** | Windows SDK (`mmdeviceapi.h`) | Real-time desktop audio capture using event-driven loopback mode (`IAudioCaptureClient`) with $< 3\text{ ms}$ buffer latency. |
-| **Microsoft WinUSB (`winusb.dll`)** | Windows Kernel Usermode API | Direct user-space bulk transmission to Endpoint 0x03 OUT, bypassing the latency-prone Windows kernel audio driver (`usbaudio2.sys`). |
+| **Microsoft WinUSB (`winusb.dll`)** | Windows Kernel Usermode API | Direct user-space **`8-slot` asynchronous `OVERLAPPED`** transfer to `EP 0x03 OUT` + `EP 0x83 IN` feedback with QPC scheduling stall tracking, bypassing `usbaudio2.sys`. |
 | **VB-Audio Virtual Cable** | VB-Audio Software | Virtual audio routing pipeline providing a dedicated playback pin (*`eRender`*) for exclusive locks and a recording pin (*`eCapture`*) for bridge ingestion. |
 | **Windows Audio Policy Manager** | COM `IPolicyConfig` & Registry | Internal C++ module to synchronize friendly endpoint names, force recording endpoints active, and manage default playback transitions on hotplug. |
-| **Multi-Channel DSP Resampler** | Pure C++17 (`audio_rate_dsp.h`) | Multi-format decoder (`IEEE_FLOAT32`, `PCM16`, `PCM24`, `PCM32`), Blackman Windowed-Sinc anti-aliased resampler, auto-clamping ($\le 96\text{ kHz}$), and `tanh()` soft limiter. |
+| **Multi-Channel DSP & ABR Engine** | Pure C++17 (`audio_rate_dsp.h`) | Multi-format decoder (`IEEE_FLOAT32`, `PCM16`, `PCM24`, `PCM32`), 64-phase Polyphase Blackman Sinc + Micro-ASRC, `StudioSurroundShaper` Butterworth biquads + `15 ms` Haas delay, `ApplyOutputTopology`, `tanh()` soft limiter, spatial Time-Alignment, and Hybrid ABR + Experiment mode. |
 | **Microsoft Edge WebView2** | Chromium Embedded Framework | Lightweight, high-performance graphical user interface utilizing the evergreen Windows 10/11 system runtime. |
-| **Web Frontend UI** | HTML5, CSS3, ES6 Vanilla JS | Modern Stitch UI dashboard: 6-channel real-time VU meters, sample rate badges, device selectors, and DSP configuration controls. |
+| **Web Frontend UI** | HTML5, CSS3, ES6 Vanilla JS | **Hallmark v2.0.0 Swiss Console** single-file bundled 6-tab SPA (`Dashboard`, `Mixer`, `Routing Matrix`, `3D LiDAR Stage Test`, `Profiles & Experiment Mode`, `System & Logs`). |
 
 ---
 
@@ -78,7 +78,7 @@ This document records the foundational inspirations, architectural design ration
 | :--- | :--- | :--- |
 | **Python 3** | Python 3.10+ | Mathematical end-to-end verification harness, PIO shift-register simulation, and initial bridge prototype (`pc_streamer/`). |
 | **CMake & w64devkit (GCC)** | CMake 3.20+ / GCC 14+ | Cross-platform build toolchain for compiling ARM Cortex-M33 firmware and native Windows C++17 binaries. |
-| **Playwright MCP Server** | Automation & Testing | Headless and interactive verification of the 7-page WebView2 user interface. |
+| **Playwright MCP Server & CTest** | Automation & Unit Testing | Interactive WebView2 / Hallmark Swiss Console verification (`6-tab` SPA) alongside C++ (`test_audio_rate_dsp`), firmware (`test_lossless_codec`), and Python (`verify_end_to_end.py`) suites. |
 | **Antigravity AI Agent** | Google DeepMind | Orchestration architecture, formal specification drafting, isolated code implementation, adversarial review, and debugging. |
 
 ---

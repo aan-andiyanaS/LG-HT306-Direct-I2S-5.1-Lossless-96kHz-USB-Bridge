@@ -51,7 +51,7 @@ Sistem DVD Home Theater 5.1 era 2010-an seperti **LG HT306 (`HT306PD` / `HT306SU
 | **Raspberry Pi Pico SDK** | v2.3.1 (BSD-3-Clause) | Fondasi firmware C/C++, HAL perangkat keras RP2350, memori barrier, dan primitif sinkronisasi antarmuka dual-core (`multicore_launch_core1`). |
 | **TinyUSB** | v0.18.0+ (MIT License) | Tumpukan protokol USB open-source: Mengimplementasikan USB Composite Device (Vendor Bulk Pipe + CDC ACM Serial Monitor). |
 | **Microsoft OS 2.0 Descriptors** | Microsoft Standard | Menanamkan descriptor platform BOS & MS OS 2.0 registry property di firmware agar Windows 10/11 otomatis memasang driver `winusb.sys` tanpa perlu konfigurasi Zadig manual. |
-| **Custom Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Algoritma kompresi lossless real-time: Prediktor polinomial FLAC Order-4 + pemetaan Zigzag + pengkodean Golomb-Rice adaptif dengan mekanisme *escape raw bits* untuk menjamin throughput selalu $< 880\text{ KB/s}$ pada batas Full-Speed USB. |
+| **Custom Opsi B Delta-Rice Codec** | Proprietary Algorithmic (MIT) | Algoritma kompresi lossless real-time: prediktor adaptif `Order-4/1/2/0` + lewati kanal hening `0x7F` + *Pairwise Mid-Side Stereo* + *1-bit Fine-Shift* (`0..15`) + *Packed Verbatim* (`32..10-bit`), dipadukan dengan **Hybrid ABR** (`VBV 960 KB/s`, `EWMA`, `BBA`, `QPC TX Stall`) dan batas lantai aman `16-bit`. |
 | **PIO Assembly (`i2s_multi.pio`)** | Custom Assembly (Pico PIO) | Program assembler mikro-instruksi 32-bit untuk output 4-lane I2S sinkronis tepat pada *falling edge* bit clock (`BCK = 64 × Fs`). |
 | **Chained Ping-Pong DMA** | RP2350 Hardware DMA | Saluran DMA ganda yang saling memicu (*ping-pong chaining*) dengan proteksi blok hening (*silence block*) dan penyesuaian clock mikro ($\pm 0.02\%$). |
 
@@ -63,12 +63,12 @@ Sistem DVD Home Theater 5.1 era 2010-an seperti **LG HT306 (`HT306PD` / `HT306SU
 | :--- | :--- | :--- |
 | **C++17 Desktop Companion** | Native Win32 / C++17 | Aplikasi jembatan sistem mandiri berkinerja tinggi, thread-safe, konsumsi memori sangat rendah ($< 35\text{ MB}$ RAM), dan zero third-party framework bloating. |
 | **Windows Core Audio (WASAPI)** | Windows SDK (`mmdeviceapi.h`) | Menangkap audio desktop secara *real-time* via mode event-driven loopback capture (`IAudioCaptureClient`) dengan latensi buffer $< 3\text{ ms}$. |
-| **Microsoft WinUSB (`winusb.dll`)** | Windows Kernel Usermode API | Komunikasi langsung tingkat tinggi dari ruang pengguna (*user space*) ke Endpoint Bulk OUT `0x03` mikrokontroler tanpa menyentuh kernel driver audio Windows (`usbaudio2.sys`). |
+| **Microsoft WinUSB (`winusb.dll`)** | Windows Kernel Usermode API | Transfer massal asinkron **`8-slot OVERLAPPED`** langsung dari *user space* ke `EP 0x03 OUT` + umpan balik `EP 0x83 IN` beserta pelacakan *stall* QPC, tanpa menyentuh `usbaudio2.sys`. |
 | **VB-Audio Virtual Cable** | VB-Audio Software | Pipa kartu suara virtual Windows: Menyediakan endpoint masukan pemutaran (*Playback Pin / `eRender`*) yang dapat dikunci eksklusif oleh pemutar media dan endpoint rekaman (*Recording Pin / `eCapture`*) untuk disadap oleh aplikasi. |
 | **Windows Audio Policy Manager** | COM `IPolicyConfig` & Registry | Modul C++ internal untuk menyinkronkan nama ramah endpoint (*"LG HT306 Home Theater"* & *"LG HT306 Loopback Stream"*), memaksa endpoint capture aktif, dan mengalihkan default playback secara otomatis saat kabel USB dicolok/dicabut. |
-| **Multi-Channel DSP Resampler** | Pure C++17 (`audio_rate_dsp.h`) | Konversi format multi-dekoder (`IEEE_FLOAT32`, `PCM16`, `PCM24`, `PCM32`), Blackman Windowed-Sinc anti-aliased resampler multi-kanal, penyesuai sample rate otomatis ($\le 96\text{ kHz}$), dan soft limiter `tanh()`. |
+| **Mesin DSP & ABR Multi-Kanal** | Pure C++17 (`audio_rate_dsp.h`) | Dekoder multi-format (`IEEE_FLOAT32`, `PCM16`, `PCM24`, `PCM32`), resampler polifase Blackman Windowed-Sinc 64 fase + Micro-ASRC, `StudioSurroundShaper` biquad Butterworth + *Haas delay* `15 ms`, `ApplyOutputTopology`, soft limiter `tanh()`, *Time-Alignment* spasial, dan Hybrid ABR + Mode Experiment. |
 | **Microsoft Edge WebView2** | Chromium Embedded Framework | Mesin perender antarmuka pengguna grafis (GUI) modern yang ringan, memanfaatkan runtime bawaan Windows 10/11. |
-| **Web Frontend UI** | HTML5, CSS3, ES6 Vanilla JS | Dashboard monitor audio modern bergaya Stitch UI: VU meter real-time 6-kanal, visualizer status sample rate, selektor perangkat, dan pengaturan DSP. |
+| **Web Frontend UI** | HTML5, CSS3, ES6 Vanilla JS | **Hallmark v2.0.0 Swiss Console** SPA terkemas *single-file* `6-tab` (`Dashboard`, `Mixer`, `Routing Matrix`, `Uji Panggung LiDAR 3D`, `Profil & Mode Experiment`, `Sistem & Log Diagnostik`). |
 
 ---
 
@@ -78,7 +78,7 @@ Sistem DVD Home Theater 5.1 era 2010-an seperti **LG HT306 (`HT306PD` / `HT306SU
 | :--- | :--- | :--- |
 | **Python 3** | Python 3.10+ | Bahasa pendukung untuk pembuatan harness uji end-to-end matematis, simulasi shift-register PIO, dan prototipe bridge awal (`pc_streamer/`). |
 | **CMake & w64devkit (GCC)** | CMake 3.20+ / GCC 14+ | Build system lintas platform untuk mengompilasi firmware mikroprosesor ARM dan biner C++ desktop Windows. |
-| **Playwright MCP Server** | Automation & Testing | Pengujian fungsional dan verifikasi integritas antarmuka WebView2 7-halaman secara headless dan interaktif. |
+| **Playwright MCP Server & CTest** | Automation & Unit Testing | Pengujian interaktif antarmuka WebView2 / Hallmark Swiss Console (`6-tab` SPA) bersama rangkaian test C++ (`test_audio_rate_dsp`), firmware (`test_lossless_codec`), dan Python (`verify_end_to_end.py`). |
 | **Antigravity AI Agent** | Google DeepMind | Arsitektur orkestrasi perancangan, pembuatan dokumen spesifikasi, implementasi kode terisolasi, audit adversarial, dan pemecahan masalah teknis. |
 
 ---

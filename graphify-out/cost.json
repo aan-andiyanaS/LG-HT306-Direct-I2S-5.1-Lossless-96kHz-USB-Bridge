@@ -1,0 +1,12 @@
+{
+  "runs": [
+    {
+      "mode": "full_rebuild",
+      "commit": "d0d4550fd4b35f53a19d0a20bde4d258b149102d",
+      "total_files": 130,
+      "total_words": 374212,
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  ]
+}

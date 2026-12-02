@@ -102,8 +102,7 @@ private:
     StudioSurroundShaper m_surround_shaper;
     int m_last_shaper_mode = 0;
     uint32_t m_dither_rng = 0x12345678u;
-    uint8_t m_active_shift_code = 0u;
-    uint32_t m_shift_hold_blocks = 0u;
+    AdaptiveUsbBudgetController m_usb_budget;
     std::vector<int32_t> m_dithered_block;
     std::vector<float> m_in_frames_6ch;
     std::vector<float> m_resampled_6ch;
@@ -128,6 +127,8 @@ private:
     // Silence gate & status logging state
     float m_current_block_peak = 0.0f;
     uint32_t m_silent_blocks_streak = 0;
+    bool m_was_in_silence_standby = true;
+    ULONGLONG m_stream_resume_tick_ms = 0ULL;
     std::string m_last_status_key;
 
     // Test tone & acoustic sweep generator states

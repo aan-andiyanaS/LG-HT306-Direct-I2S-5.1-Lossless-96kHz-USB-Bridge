@@ -19,24 +19,24 @@ flowchart TB
         APPS["Playback Applications\nJRiver / Spotify / Netflix / Games"]
         VDEV["Virtual Audio Sink\nVB-CABLE ('LG HT306 Home Theater')\n48 kHz / 96 kHz Multichannel 5.1"]
         APM["AudioPolicyManager & AudioEndpointHelper\nAuto-Switch Default Endpoint + Sync Friendly Names"]
-        CAP["AudioCapture (WASAPI Event-Driven Capture)\nMicro-ASRC + Lip-Sync (0..200ms) + Smoothed Gain + Limiter + Test/Sweep"]
-        ENC["Lossless Encoder (lossless_codec.c)\nAdaptive Order 0/1/2/4 + Wasted-Bits + Rice\nTPDF Dither Guard + Frame 48 samples + Sync 0xA55A + CRC-8"]
-        USBTX["UsbTransport (4-Slot Async WinUSB & CDC)\nVID 0x2E8A : PID 0x4306 | Batch 4096 B\nBulk EP 0x03 OUT + EP 0x83 IN Feedback + Guard <= 680 KiB/s"]
-        WEBUI["Desktop Dashboard (main_webview.cpp)\nWebView2 SPA + System Tray + Realtime VU Meter + config.json"]
+        CAP["AudioCapture (WASAPI eCapture / eRender)\nSinc+ASRC + StudioSurroundShaper + Soft Limiter\nTime-Alignment 0..25ms + Lip-Sync 0..200ms + Sweep"]
+        ENC["Lossless Opsi B & Hybrid ABR (lossless_codec.c)\nMid-Side + 0x7F Skip + Fine-Shift 1-bit + Verbatim\nVBV 960 KB/s + EWMA + BBA + QPC | Mode Experiment"]
+        USBTX["UsbTransport (8-Slot Async OVERLAPPED WinUSB)\nVID 0x2E8A : PID 0x4306 | Batch <= 6 Subframes (3,584 B)\nBulk EP 0x03 OUT + EP 0x83 IN Feedback + QPC Stall Sensor"]
+        WEBUI["Hallmark v2.0.0 Swiss Console (main_webview.cpp)\nWebView2 6-Tab SPA + 3D Stage + Tray + config.json"]
 
         APPS --> VDEV --> CAP --> ENC --> USBTX
         APM -.->|"Policy Config"| VDEV
         USBTX <-->|"Telemetry & Hotplug"| WEBUI
     end
 
-    subgraph MCU["2. WAVESHARE RP2350-ZERO (Cortex-M33 @ 147.43 MHz — 3.3V VBUS PC)"]
+    subgraph MCU["2. WAVESHARE RP2350-ZERO (Cortex-M33 @ 147.43 MHz — copy_to_ram SRAM)"]
         direction LR
-        TUSB["TinyUSB Stack\nEP 0x03/0x83 Vendor Bulk\nEP 0x82 CDC Serial"]
-        REASM["Core 0: ht306_usb_task()\nTinyUSB 8192B RX FIFO (Read <= 256B)\n& Feedback EP 0x83 + LED/VU (U/O/Q)"]
+        TUSB["TinyUSB Stack\nUSBCTRL_IRQ Prio 0 | EPSIZE 512B RX\nEP 0x03/0x83 Vendor + EP 0x82 CDC"]
+        REASM["Core 0: ht306_usb_task()\n8192B RX FIFO + 14B Reassembler\nEP 0x83 Feedback & LED/VU (Yield on RX)"]
         Q1["SPSC Queue 1\ng_packet_queue[64]\n__dmb() Lock-Free"]
-        UNPK["Core 1: ht306_core1_lossless_worker()\nLossless Decode < 0.03 ms\n+ 4-Lane Nibble Interleaver"]
-        Q2["SPSC Ring Buffer 2\ng_pio_ring_buffer[128 blocks]\n48 frames/block (64 ms @ 96k, Prefill 64)"]
-        DMA["Chained Ping-Pong DMA (A <-> B)\ng_silence_block Fallback on Underrun\nSchmitt-Trigger Hysteretic PLL (24..104 -> 64, 48k step=2)"]
+        UNPK["Core 1: ht306_core1_lossless_worker()\nOpsi B Decode < 0.03 ms\n+ 4-Lane Nibble Interleaver"]
+        Q2["SPSC Ring Buffer 2\ng_pio_ring_buffer[128 blocks]\nPrefill 64 | Fast-Refill 16 + __dmb()"]
+        DMA["Chained Ping-Pong DMA (A <-> B)\ng_silence_block + Q16 48-Frame Fade-In\nHysteretic PLL or Integer Clock Lock"]
         PIO["PIO0_SM0 (i2s_multi.pio)\nOutput Falling-Edge BCK\nGP2..GP6 (8mA Drive Strength)"]
 
         TUSB --> REASM --> Q1 --> UNPK --> Q2 --> DMA --> PIO
@@ -272,3 +272,16 @@ sequenceDiagram
 
 > [!CAUTION]
 > Never turn off or standby the HT306 while the RP2350 USB cable is still plugged into the PC, and never plug the USB cable in while the HT306 is off. Inverting this sequence will cause `3.3V` logic voltages from the RP2350 to backfeed into the unpowered `IC602` (*parasitic back-powering*), risking permanent silicon degradation.
+
+---
+
+## 7.7. Complete Protection & Signal Filtering Map (Cross-Document Guide)
+
+Every subsystem in the repository enforces dedicated filters and safety gates at its boundary. For step-by-step Mermaid flowcharts and parameter breakdowns of each filtering stage, consult the module specifications:
+
+| Domain Layer | Protection & Filtering Pipelines Covered | Detailed Documentation |
+| :--- | :--- | :--- |
+| **PC Audio DSP Chain** | Format normalization (`1.0..7.1 -> 5.1`), 64-phase Polyphase Blackman Sinc + Closed-Loop `EP 0x83` Micro-ASRC, `StudioSurroundShaper` Butterworth biquads (`24 Hz / 110 Hz / 120 Hz / 6.5 kHz / 12 kHz`) + `15 ms` Haas delay, `ApplyOutputTopology` fold-down, `tanh()` Soft Limiter (`0.85 -> 0.9885`), Time-Alignment (`0..25 ms`), Lip-Sync (`0..200 ms`), Silence Gate (`~600 ms`). | [06. JRiver Audio Topology §6.5](./06_JRiver_Audio_Data_Topology.md#65-complete-pc-audio-dsp--safety-filter-pipeline-pc_stream_app) |
+| **Lossless Codec & USB Bandwidth Guard** | **Opsi B** compression (`0x7F` Silent Skip, Pairwise Mid-Side, `0..15` 1-bit Fine-Shift, Packed Verbatim `32..10b`) paired with **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1,040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), TPDF dither, `16-bit` safe floor, `1,500 ms` hold, and **Mode Experiment (`1..24 bit`)**. | [02. Lossless 96 kHz Codec §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode) |
+| **RP2350 Hardware Sync & Wakeup Filters** | `0xA55A` + `CRC-8` streaming reassembly, Prefill (`64`) vs Underrun Fast-Refill (`16`), `Q16` 48-sample wakeup fade-in ramp, `g_silence_block` zero fallback, and Dual Clock Drift Filter (`Hysteretic PLL` vs `Integer Clock Lock` `147.428571 MHz`). | [03. PIO 4-Lane I2S & DMA §3.4](./03_PIO_4Lane_I2S_and_DualCore_DMA.md#34-hardware-synchronization--protection-filter-flow-rp2350-zero) |
+| **Electrical & Power Isolation** | Option A (`SN74LVC244A` partial-power-down `I_off` powered by `VCC33`) and Option B (`GP10` voltage sense `10 kΩ / 100 kΩ` auto-Hi-Z), stopping `3.3 V` USB back-powering into `IC602` when HT306 is off. | [07. Complete Topology §7.3 & §7.4](./07_Complete_Architecture_and_Topology.md#73-electrical-topology-power-domains--anti-backpowering-protection) |

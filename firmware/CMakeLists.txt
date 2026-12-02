@@ -55,6 +55,7 @@ if(DEFINED ENV{PICO_SDK_PATH} OR DEFINED PICO_SDK_PATH)
     # Matikan stdio_usb bawaan agar tidak bentrok dengan TinyUSB Descriptor kustom kita
     pico_enable_stdio_usb(ht306_rp2350_zero 0)
     pico_enable_stdio_uart(ht306_rp2350_zero 0)
+    pico_set_binary_type(ht306_rp2350_zero copy_to_ram)
 
     target_link_libraries(ht306_rp2350_zero PRIVATE
         pico_stdlib

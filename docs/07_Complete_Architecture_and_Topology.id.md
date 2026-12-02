@@ -19,24 +19,24 @@ flowchart TB
         APPS["Aplikasi Pemutar\nJRiver / Spotify / Netflix / Games"]
         VDEV["Virtual Audio Sink\nVB-CABLE ('LG HT306 Home Theater')\n48 kHz / 96 kHz Multichannel 5.1"]
         APM["AudioPolicyManager & AudioEndpointHelper\nAuto-Switch Default Endpoint + Sync Nama"]
-        CAP["AudioCapture (WASAPI Event-Driven Capture)\nMicro-ASRC + Lip-Sync (0..200ms) + Smoothed Gain + Limiter + Test/Sweep"]
-        ENC["Lossless Encoder (lossless_codec.c)\nAdaptive Order 0/1/2/4 + Wasted-Bits + Rice\nTPDF Dither Guard + Frame 48 Sampel + Sync 0xA55A + CRC-8"]
-        USBTX["UsbTransport (4-Slot Async WinUSB & CDC)\nVID 0x2E8A : PID 0x4306 | Batch 4096 B\nBulk EP 0x03 OUT + EP 0x83 IN Feedback + Guard <= 680 KiB/s"]
-        WEBUI["Desktop Dashboard (main_webview.cpp)\nWebView2 SPA + System Tray + VU Meter + config.json"]
+        CAP["AudioCapture (WASAPI eCapture / eRender)\nSinc+ASRC + StudioSurroundShaper + Soft Limiter\nTime-Alignment 0..25ms + Lip-Sync 0..200ms + Sweep"]
+        ENC["Codec Lossless Opsi B & Hybrid ABR (lossless_codec.c)\nMid-Side + Skip 0x7F + Fine-Shift 1-bit + Verbatim\nVBV 960 KB/s + EWMA + BBA + QPC | Mode Experiment"]
+        USBTX["UsbTransport (8-Slot Async OVERLAPPED WinUSB)\nVID 0x2E8A : PID 0x4306 | Batch <= 6 Subframe (3.584 B)\nBulk EP 0x03 OUT + EP 0x83 IN Feedback + Sensor Stall QPC"]
+        WEBUI["Hallmark v2.0.0 Swiss Console (main_webview.cpp)\nWebView2 SPA 6-Tab + Panggung 3D + Tray + config.json"]
 
         APPS --> VDEV --> CAP --> ENC --> USBTX
         APM -.->|"Policy Config"| VDEV
         USBTX <-->|"Telemetry & Hotplug"| WEBUI
     end
 
-    subgraph MCU["2. WAVESHARE RP2350-ZERO (Cortex-M33 @ 147.43 MHz — 3.3V VBUS PC)"]
+    subgraph MCU["2. WAVESHARE RP2350-ZERO (Cortex-M33 @ 147.43 MHz — SRAM copy_to_ram)"]
         direction LR
-        TUSB["TinyUSB Stack\nEP 0x03/0x83 Vendor Bulk\nEP 0x82 CDC Serial"]
-        REASM["Core 0: ht306_usb_task()\nTinyUSB 8192B RX FIFO (Read <= 256B)\n& Feedback EP 0x83 + LED/VU (U/O/Q)"]
+        TUSB["TinyUSB Stack\nUSBCTRL_IRQ Prio 0 | EPSIZE 512B RX\nEP 0x03/0x83 Vendor + EP 0x82 CDC"]
+        REASM["Core 0: ht306_usb_task()\n8192B RX FIFO + Reassembler 14B\nEP 0x83 Feedback & LED/VU (Mengalah saat RX)"]
         Q1["SPSC Queue 1\ng_packet_queue[64]\n__dmb() Lock-Free"]
-        UNPK["Core 1: ht306_core1_lossless_worker()\nLossless Decode < 0.03 ms\n+ 4-Lane Nibble Interleaver"]
-        Q2["SPSC Ring Buffer 2\ng_pio_ring_buffer[128 blok]\n48 frame/blok (64 ms @ 96k, Prefill 64)"]
-        DMA["Chained Ping-Pong DMA (A <-> B)\ng_silence_block Fallback Saat Underrun\nSchmitt-Trigger Hysteretic PLL (24..104 -> 64, 48k step=2)"]
+        UNPK["Core 1: ht306_core1_lossless_worker()\nDekode Opsi B < 0.03 ms\n+ 4-Lane Nibble Interleaver"]
+        Q2["SPSC Ring Buffer 2\ng_pio_ring_buffer[128 blok]\nPrefill 64 | Fast-Refill 16 + __dmb()"]
+        DMA["Chained Ping-Pong DMA (A <-> B)\ng_silence_block + Ramp Fade-In Q16 48-Frame\nHysteretic PLL atau Integer Clock Lock"]
         PIO["PIO0_SM0 (i2s_multi.pio)\nOutput Falling-Edge BCK\nGP2..GP6 (8mA Drive Strength)"]
 
         TUSB --> REASM --> Q1 --> UNPK --> Q2 --> DMA --> PIO
@@ -272,3 +272,16 @@ sequenceDiagram
 
 > [!CAUTION]
 > Jangan pernah mematikan HT306 saat USB RP2350 masih dicolok ke PC, dan jangan menyalakan USB PC saat HT306 masih mati/standby. Kelalaian urutan dapat menyebabkan tegangan `3,3V` dari RP2350 merembes masuk ke `IC602` yang sedang tidak berdaya (*parasitic back-powering*).
+
+---
+
+## 7.7. Peta Lengkap Filter Pengaman & Pengolahan Sinyal (Indeks Lintas Dokumen)
+
+Setiap lapisan sistem memiliki rangkaian filter pengaman dan sinkronisasi tersendiri. Untuk melihat diagram alur *Mermaid* lengkap beserta parameter teknis per bagian di masing-masing subsistem, rujuk bagian berikut:
+
+| Lapisan Sistem | Cakupan Filter Pengaman & Pengolahan | Dokumen Teknis |
+| :--- | :--- | :--- |
+| **Rantai DSP Audio PC** | Normalisasi kanal (`1.0..7.1 -> 5.1`), Polyphase Blackman Sinc 64 fase + Closed-Loop `EP 0x83` Micro-ASRC, Biquad Butterworth `StudioSurroundShaper` (`24 Hz / 110 Hz / 120 Hz / 6,5 kHz / 12 kHz`) + *Haas delay* `15 ms`, *fold-down* `ApplyOutputTopology`, *Soft Limiter `tanh()`* (`0,85 -> 0,9885`), *Time-Alignment* (`0..25 ms`), *Lip-Sync* (`0..200 ms`), dan *Silence Gate* (`~600 ms`). | [06. Topologi Audio JRiver §6.5](./06_JRiver_Audio_Data_Topology.id.md#65-rantai-lengkap-filter-dsp--pengaman-audio-pada-aplikasi-pc-pc_stream_app) |
+| **Codec Lossless & Penjaga Bandwidth USB** | Kompresi **Opsi B** (lewati kanal hening `0x7F`, *Mid-Side* berpasangan, *1-bit Fine-Shift* `0..15`, *Packed Verbatim* `32..10b`) berpasangan dengan **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1.040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), *TPDF dither*, lantai aman `16-bit`, penahan `1.500 ms`, dan **Mode Experiment (`1..24 bit`)**. | [02. Spesifikasi Codec 96 kHz §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.id.md#25-alur-filter-pengaman-bandwidth-lossless-adaptiveusbbudgetcontroller-hybrid-abr--mode-experiment) |
+| **Filter Sinkronisasi & Proteksi Hardware RP2350** | Penyatuan paket `0xA55A` + `CRC-8`, penahan awal *Prefill* (`64`) vs pemulihan cepat *Fast-Refill* (`16`), ramp *Fade-In Q16* `48-sampel`, hening nol `g_silence_block`, serta kendali clock ganda (*Hysteretic PLL* vs *Integer Clock Lock* `147,428571 MHz`). | [03. PIO 4-Lane & DMA §3.4](./03_PIO_4Lane_I2S_and_DualCore_DMA.id.md#34-alur-filter--pengaman-sinkronisasi-hardware-rp2350-zero) |
+| **Isolasi Kelistrikan & Anti-Backpowering** | Opsi A (`SN74LVC244A` proteksi `I_off` berdaya `VCC33`) dan Opsi B (`GP10` pembagi tegangan `10 kΩ / 100 kΩ` auto-Hi-Z), memutus bocoran tegangan `3,3 V` USB ke `IC602` saat HT306 mati. | [07. Arsitektur Utuh §7.3 & §7.4](./07_Complete_Architecture_and_Topology.id.md#73-topologi-kelistrikan-domain-daya--mekanisme-anti-backpowering) |

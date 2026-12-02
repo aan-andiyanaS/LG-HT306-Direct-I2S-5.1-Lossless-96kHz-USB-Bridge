@@ -566,8 +566,9 @@ static int test_usb_reassembler_bulk_memcpy(void) {
     int32_t pcm_min[4 * HT306_NUM_CHANNELS] = {0};
     uint8_t pkt_b[HT306_MAX_PACKET_BYTES];
     size_t len_b = 0U;
-    /* 1 frame (6 ch x 3 B = 18 B) -> tepat min_pkt_len 32 B */
-    if (ht306_lossless_encode_frame(pcm_min, 1U, 0x22U, pkt_b, sizeof(pkt_b), &len_b) != HT306_CODEC_OK || len_b != 32U) {
+    /* 6ch all-zero (silent-channel skip) -> tepat min_pkt_len 14 B */
+    if (ht306_lossless_encode_frame(pcm_min, 1U, 0x22U, pkt_b, sizeof(pkt_b), &len_b) != HT306_CODEC_OK ||
+        len_b != sizeof(HT306_LosslessHeader_t)) {
         printf("[GAGAL] Encode pkt_b min_pkt_len gagal (len=%zu)!\n", len_b);
         return 1;
     }
@@ -735,6 +736,385 @@ static int test_adaptive_pred_and_shift_codec(void) {
     }
 
     printf("  [LULUS] Adaptive Predictor & Wasted-Bits/Shift Codec: 100%% Akurat\n");
+    return 0;
+}
+
+static int test_packed_verbatim_12bit_and_10bit(void) {
+    printf("\n[12/13] Menjalankan Uji Packed Verbatim 12-bit (446 B) & 10-bit (374 B) Bit-Exact...\n");
+    int32_t pcm_in[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    int32_t pcm_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    int32_t i2s_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    uint8_t packet[HT306_MAX_PACKET_BYTES];
+
+    g_prng_state = 0xCAFEBABEU;
+    for (size_t i = 0U; i < HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS; ++i) {
+        pcm_in[i] = (int32_t)(next_xorshift32() & 0x00FFFFFFU);
+        if (pcm_in[i] & 0x00800000) {
+            pcm_in[i] |= (int32_t)0xFF000000U;
+        }
+    }
+    /* Inject extreme quantized boundary values */
+    pcm_in[0] = -8388608;
+    pcm_in[1] = 8388607;
+    pcm_in[2] = -(1 << 12);
+    pcm_in[3] = 0;
+
+    const struct {
+        uint8_t shift_code;
+        size_t expected_len;
+        const char *label;
+    } cases[2] = {
+        { 6U, 446U, "12-bit packed" },
+        { 7U, 374U, "10-bit packed" }
+    };
+
+    for (size_t c = 0U; c < 2U; ++c) {
+        uint8_t sc = cases[c].shift_code;
+        uint8_t shift_bits = (uint8_t)(sc * 2U);
+        size_t pkt_len = 0U;
+        uint8_t flags = (uint8_t)(HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24 |
+                                  HT306_FLAG_ENCODE_SHIFT(sc));
+        HT306_CodecStatus_t st = ht306_lossless_encode_frame_flags(
+            pcm_in, HT306_SUBFRAME_SAMPLES, (uint8_t)(10U + c), flags,
+            packet, sizeof(packet), &pkt_len
+        );
+        if (st != HT306_CODEC_OK || pkt_len != cases[c].expected_len) {
+            printf("[GAGAL] %s encode: st=%d len=%zu (expected %zu)\n",
+                   cases[c].label, st, pkt_len, cases[c].expected_len);
+            return 1;
+        }
+
+        uint8_t dec_frames = 0U;
+        memset(pcm_out, 0, sizeof(pcm_out));
+        memset(i2s_out, 0, sizeof(i2s_out));
+        st = ht306_lossless_decode_frame_ex(
+            packet, pkt_len, pcm_out, i2s_out, HT306_MAX_SUBFRAME_SAMPLES, &dec_frames
+        );
+        if (st != HT306_CODEC_OK || dec_frames != HT306_SUBFRAME_SAMPLES) {
+            printf("[GAGAL] %s decode gagal: st=%d frames=%u\n", cases[c].label, st, dec_frames);
+            return 1;
+        }
+
+        int32_t half = 1 << (shift_bits - 1U);
+        int32_t max_q = (1 << (23U - shift_bits)) - 1;
+        int32_t min_q = -(1 << (23U - shift_bits));
+        for (size_t i = 0U; i < HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS; ++i) {
+            int32_t s = pcm_in[i];
+            int32_t q = (s >= 0) ? ((s + half) >> shift_bits) : -(((-s) + half) >> shift_bits);
+            if (q > max_q) q = max_q;
+            if (q < min_q) q = min_q;
+            int32_t expected_24 = (int32_t)((uint32_t)q << shift_bits);
+            expected_24 = (expected_24 & 0x00800000) ? (expected_24 | (int32_t)0xFF000000U) : (expected_24 & 0x00FFFFFF);
+            int32_t expected_i2s = (int32_t)((uint32_t)expected_24 << 8U);
+            if (pcm_out[i] != expected_24 || i2s_out[i] != expected_i2s) {
+                printf("[GAGAL] %s mismatch sample %zu: got=%d exp=%d\n",
+                       cases[c].label, i, pcm_out[i], expected_24);
+                return 1;
+            }
+        }
+
+        /* Corrupt payload byte -> CRC-8 must reject */
+        packet[sizeof(HT306_LosslessHeader_t) + 5U] ^= 0x5AU;
+        if (ht306_lossless_decode_frame_ex(packet, pkt_len, pcm_out, NULL, HT306_MAX_SUBFRAME_SAMPLES, &dec_frames) != HT306_CODEC_ERR_CRC_MISMATCH) {
+            printf("[GAGAL] %s korupsi payload tidak terdeteksi CRC-8\n", cases[c].label);
+            return 1;
+        }
+    }
+
+    printf("  [LULUS] Packed Verbatim 12-bit (446 B) & 10-bit (374 B): 100%% Bit-Exact + CRC-8\n");
+    return 0;
+}
+
+static int test_i2s_fade_in_and_underrun_refill(void) {
+    printf("\n[13/13] Menjalankan Uji Underrun Refill Watermark (16 vs 64) & Q16 Fade-In Recovery...\n");
+    if (HT306_UNDERRUN_REFILL_BLOCKS != 16U || HT306_PREFILL_WATERMARK_BLOCKS != 64U) {
+        printf("[GAGAL] Watermark konstanta salah: refill=%u prefill=%u\n",
+               (unsigned)HT306_UNDERRUN_REFILL_BLOCKS, (unsigned)HT306_PREFILL_WATERMARK_BLOCKS);
+        return 1;
+    }
+
+    uint32_t ring_block[HT306_DMA_BLOCK_FRAMES * HT306_I2S_WORDS_PER_FRAME];
+    uint32_t ramp_block[HT306_DMA_BLOCK_FRAMES * HT306_I2S_WORDS_PER_FRAME];
+    const int32_t c_vals[6] = { 0x40000000, -0x30000000, 0x20000000, -0x10000000, 0x28000000, -0x18000000 };
+
+    for (size_t n = 0U; n < HT306_DMA_BLOCK_FRAMES; ++n) {
+        uint32_t *dst = &ring_block[n * HT306_I2S_WORDS_PER_FRAME];
+        ht306_interleave_4lanes_to_pio_words((uint32_t)c_vals[4], (uint32_t)c_vals[0], (uint32_t)c_vals[2], 0U, &dst[0]);
+        ht306_interleave_4lanes_to_pio_words((uint32_t)c_vals[1], (uint32_t)c_vals[5], (uint32_t)c_vals[3], 0U, &dst[4]);
+
+        if ((int32_t)ht306_i2s_extract_lane_from_pio(&dst[0], 1U) != c_vals[0] ||
+            (int32_t)ht306_i2s_extract_lane_from_pio(&dst[4], 0U) != c_vals[1] ||
+            (int32_t)ht306_i2s_extract_lane_from_pio(&dst[0], 2U) != c_vals[2] ||
+            (int32_t)ht306_i2s_extract_lane_from_pio(&dst[4], 2U) != c_vals[3] ||
+            (int32_t)ht306_i2s_extract_lane_from_pio(&dst[0], 0U) != c_vals[4] ||
+            (int32_t)ht306_i2s_extract_lane_from_pio(&dst[4], 1U) != c_vals[5]) {
+            printf("[GAGAL] Inverse lane extraction mismatch di frame %zu\n", n);
+            return 1;
+        }
+    }
+
+    ht306_i2s_build_fade_in_block(ring_block, ramp_block);
+
+    /* Frame 0: harus tepat 0 di semua kanal; Frame 47: harus mendekati ~99.97% c_vals */
+    int32_t fl_0  = (int32_t)ht306_i2s_extract_lane_from_pio(&ramp_block[0], 1U);
+    int32_t fl_24 = (int32_t)ht306_i2s_extract_lane_from_pio(&ramp_block[24U * 8U], 1U);
+    int32_t fl_47 = (int32_t)ht306_i2s_extract_lane_from_pio(&ramp_block[47U * 8U], 1U);
+    int32_t fr_47 = (int32_t)ht306_i2s_extract_lane_from_pio(&ramp_block[47U * 8U + 4U], 0U);
+    uint32_t lane3_24 = ht306_i2s_extract_lane_from_pio(&ramp_block[24U * 8U], 3U);
+
+    int32_t fl_min99 = (int32_t)(((int64_t)c_vals[0] * 99LL) / 100LL);
+    int32_t fr_max99 = (int32_t)(((int64_t)c_vals[1] * 99LL) / 100LL);
+    int32_t fl_two_thirds = (int32_t)(((int64_t)c_vals[0] * 2LL) / 3LL);
+    if (fl_0 != 0 || fl_24 <= (c_vals[0] / 3) || fl_24 >= fl_two_thirds ||
+        fl_47 < fl_min99 || fl_47 > c_vals[0] ||
+        fr_47 > fr_max99 || fr_47 < c_vals[1] || lane3_24 != 0U) {
+        printf("[GAGAL] Q16 Fade-In ramp salah: fl0=%d fl24=%d fl47=%d fr47=%d l3=%u\n",
+               fl_0, fl_24, fl_47, fr_47, lane3_24);
+        return 1;
+    }
+
+    printf("  [LULUS] Fast-Refill (16 blok vs 64 cold) & Q16 Fade-In 48-frame: 100%% Akurat\n");
+    return 0;
+}
+
+static int32_t ref_shift_24(int32_t raw, uint8_t shift_bits) {
+    int32_t u = (int32_t)((uint32_t)raw & 0x00FFFFFFU);
+    int32_t s = (u ^ 0x00800000) - 0x00800000;
+    if (shift_bits == 0U) {
+        return s;
+    }
+    int32_t half = 1 << (shift_bits - 1U);
+    int32_t max_v = (1 << (23U - shift_bits)) - 1;
+    int32_t min_v = -(1 << (23U - shift_bits));
+    int32_t q = (s >= 0) ? ((s + half) >> shift_bits) : -(((-s) + half) >> shift_bits);
+    if (q > max_v) q = max_v;
+    if (q < min_v) q = min_v;
+    int32_t su = (int32_t)(((uint32_t)q << shift_bits) & 0x00FFFFFFU);
+    return (su ^ 0x00800000) - 0x00800000;
+}
+
+static int test_mid_side_silent_skip_and_fine_shift(void) {
+    printf("\n[14/14] Menjalankan Uji Mid-Side Lossless, Silent-Skip & 1-Bit Fine-Shift (24 -> 9 bit)...\n");
+
+    int32_t pcm_in[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    int32_t pcm_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    int32_t i2s_out[HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS];
+    uint8_t packet[HT306_MAX_PACKET_BYTES];
+
+    /* 14A. Sinyal 5.1 ramai berkorelasi -> wajib aktifkan Mid-Side FL/FR & SL/SR dan 100% bit-exact */
+    uint32_t rng = 0x9E3779B9U;
+    for (size_t n = 0U; n < HT306_SUBFRAME_SAMPLES; ++n) {
+        rng = rng * 1664525U + 1013904223U;
+        int32_t f_noise = (int32_t)((rng >> 10) & 0x3FFFU) - 8192;
+        rng = rng * 1664525U + 1013904223U;
+        int32_t s_noise = (int32_t)((rng >> 11) & 0x1FFFU) - 4096;
+        int32_t bed_f = (int32_t)(5200000.0 * sin(2.0 * M_PI * 1850.0 * (double)n / 96000.0)) + (f_noise * 400);
+        int32_t bed_s = (int32_t)(3100000.0 * sin(2.0 * M_PI * 920.0 * (double)n / 96000.0)) + (s_noise * 240);
+        pcm_in[n * 6U + 0U] = bed_f;
+        pcm_in[n * 6U + 1U] = bed_f + (int32_t)(3200.0 * sin(2.0 * M_PI * 420.0 * (double)n / 96000.0));
+        pcm_in[n * 6U + 2U] = (int32_t)(2400000.0 * sin(2.0 * M_PI * 600.0 * (double)n / 96000.0));
+        pcm_in[n * 6U + 3U] = (int32_t)(1800000.0 * sin(2.0 * M_PI * 75.0 * (double)n / 96000.0));
+        pcm_in[n * 6U + 4U] = bed_s;
+        pcm_in[n * 6U + 5U] = bed_s - (int32_t)(2100.0 * cos(2.0 * M_PI * 310.0 * (double)n / 96000.0));
+    }
+
+    size_t corr_len = 0U;
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 11U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, sizeof(packet), &corr_len) != HT306_CODEC_OK) {
+        printf("[GAGAL] Encode Mid-Side gagal!\n");
+        return 1;
+    }
+    HT306_LosslessHeader_t hdr_ms;
+    memcpy(&hdr_ms, packet, sizeof(hdr_ms));
+    if ((hdr_ms.rice_k[1] & HT306_RICE_SIDE_FRONT_BIT) == 0U ||
+        (hdr_ms.rice_k[5] & HT306_RICE_SIDE_SURR_BIT) == 0U) {
+        printf("[GAGAL] Mid-Side tidak aktif pada sinyal berkorelasi (rk1=0x%02X rk5=0x%02X)!\n",
+               hdr_ms.rice_k[1], hdr_ms.rice_k[5]);
+        return 1;
+    }
+    uint8_t dec_f = 0U;
+    if (ht306_lossless_decode_frame(packet, corr_len, pcm_out, i2s_out, &dec_f) != HT306_CODEC_OK ||
+        dec_f != HT306_SUBFRAME_SAMPLES || memcmp(pcm_in, pcm_out, sizeof(pcm_in)) != 0) {
+        printf("[GAGAL] Decode Mid-Side tidak 100%% bit-exact!\n");
+        return 1;
+    }
+
+    /* 14B. Ekstrem berlawanan tanda 24-bit penuh -> bukti wraparound modular sext24 100% bit-exact */
+    for (size_t n = 0U; n < HT306_SUBFRAME_SAMPLES; ++n) {
+        pcm_in[n * 6U + 0U] = (n & 1U) ? -8388608 : 8388607;
+        pcm_in[n * 6U + 1U] = (n & 1U) ? 8388607 : -8388608;
+        pcm_in[n * 6U + 2U] = 0;
+        pcm_in[n * 6U + 3U] = 0;
+        pcm_in[n * 6U + 4U] = -8388608;
+        pcm_in[n * 6U + 5U] = 8388607;
+    }
+    size_t ext_len = 0U;
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 12U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, sizeof(packet), &ext_len) != HT306_CODEC_OK ||
+        ht306_lossless_decode_frame(packet, ext_len, pcm_out, i2s_out, &dec_f) != HT306_CODEC_OK ||
+        memcmp(pcm_in, pcm_out, sizeof(pcm_in)) != 0) {
+        printf("[GAGAL] Wraparound ekstrem berlawanan tanda 24-bit mismatch!\n");
+        return 1;
+    }
+
+    /* 14C. Silent-channel skip (6ch nol -> 14 B; dual-mono stereo -> FR nol byte; cap<14 -> BUFFER_TOO_SMALL) */
+    memset(pcm_in, 0, sizeof(pcm_in));
+    size_t zero_len = 0U;
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 13U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, 0U, &zero_len) != HT306_CODEC_ERR_BUFFER_TOO_SMALL ||
+        ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 13U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, 13U, &zero_len) != HT306_CODEC_ERR_BUFFER_TOO_SMALL) {
+        printf("[GAGAL] All-silent packet_out_cap < 14 harus mengembalikan BUFFER_TOO_SMALL!\n");
+        return 1;
+    }
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 13U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, sizeof(packet), &zero_len) != HT306_CODEC_OK ||
+        zero_len != sizeof(HT306_LosslessHeader_t)) {
+        printf("[GAGAL] Paket 6ch nol harus tepat 14 B (got=%zu)!\n", zero_len);
+        return 1;
+    }
+    memset(pcm_out, 0x55, sizeof(pcm_out));
+    if (ht306_lossless_decode_frame(packet, zero_len, pcm_out, i2s_out, &dec_f) != HT306_CODEC_OK) {
+        printf("[GAGAL] Decode paket 14 B all-silent gagal!\n");
+        return 1;
+    }
+    for (size_t i = 0U; i < HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS; ++i) {
+        if (pcm_out[i] != 0 || i2s_out[i] != 0) {
+            printf("[GAGAL] Output paket all-silent non-zero di indeks %zu!\n", i);
+            return 1;
+        }
+    }
+    for (size_t n = 0U; n < HT306_SUBFRAME_SAMPLES; ++n) {
+        int32_t v = (int32_t)(3000000.0 * sin(2.0 * M_PI * 1000.0 * (double)n / 96000.0));
+        pcm_in[n * 6U + 0U] = v;
+        pcm_in[n * 6U + 1U] = v; /* Identik dengan FL */
+    }
+    size_t mono_len = 0U;
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 14U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24, 0U,
+            packet, sizeof(packet), &mono_len) != HT306_CODEC_OK) {
+        printf("[GAGAL] Encode dual-mono gagal!\n");
+        return 1;
+    }
+    if (packet[8] != (HT306_RICE_SIDE_FRONT_BIT | HT306_RICE_SILENT_CH)) {
+        printf("[GAGAL] Dual-mono FR harus menandai SIDE|SILENT (got=0x%02X)!\n", packet[8]);
+        return 1;
+    }
+    if (ht306_lossless_decode_frame(packet, mono_len, pcm_out, i2s_out, &dec_f) != HT306_CODEC_OK ||
+        memcmp(pcm_in, pcm_out, sizeof(pcm_in)) != 0) {
+        printf("[GAGAL] Decode dual-mono silent side channel mismatch!\n");
+        return 1;
+    }
+
+    /* 14D. 1-Bit Fine-Shift (0..15 => 24..9 bit) untuk Rice DAN White-Noise Verbatim */
+    for (uint8_t mode = 0U; mode < 2U; ++mode) {
+        for (size_t n = 0U; n < HT306_SUBFRAME_SAMPLES; ++n) {
+            for (size_t ch = 0U; ch < HT306_NUM_CHANNELS; ++ch) {
+                if (mode == 0U) {
+                    pcm_in[n * 6U + ch] = (int32_t)(4200000.0 * sin(2.0 * M_PI * (700.0 + (double)ch * 130.0) * (double)n / 96000.0));
+                } else {
+                    rng = rng * 1664525U + 1013904223U;
+                    int32_t s = (int32_t)((rng >> 8U) & 0x00FFFFFFU);
+                    pcm_in[n * 6U + ch] = (s ^ 0x00800000) - 0x00800000;
+                }
+            }
+        }
+        uint8_t f = (mode == 0U)
+                  ? (HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24)
+                  : (HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24 | HT306_FLAG_VERBATIM_RAW);
+        for (uint8_t sb = 0U; sb <= 15U; ++sb) {
+            size_t flen = 0U;
+            if (ht306_lossless_encode_frame_shifted(
+                    pcm_in, HT306_SUBFRAME_SAMPLES, (uint8_t)(sb + mode * 16U),
+                    f, sb, packet, sizeof(packet), &flen) != HT306_CODEC_OK) {
+                printf("[GAGAL] Fine-shift encode gagal (mode=%u sb=%u)!\n", mode, sb);
+                return 1;
+            }
+            if (ht306_lossless_decode_frame(packet, flen, pcm_out, i2s_out, &dec_f) != HT306_CODEC_OK) {
+                printf("[GAGAL] Fine-shift decode gagal (mode=%u sb=%u)!\n", mode, sb);
+                return 1;
+            }
+            for (size_t i = 0U; i < HT306_SUBFRAME_SAMPLES * HT306_NUM_CHANNELS; ++i) {
+                int32_t exp_p = ref_shift_24(pcm_in[i], sb);
+                int32_t exp_i2s = (int32_t)((uint32_t)exp_p << 8U);
+                if (pcm_out[i] != exp_p || i2s_out[i] != exp_i2s) {
+                    printf("[GAGAL] Fine-shift bit mismatch mode=%u sb=%u idx=%zu got=%d exp=%d!\n",
+                           mode, sb, i, pcm_out[i], exp_p);
+                    return 1;
+                }
+            }
+        }
+    }
+
+    /* 14E. Negative tests: bit-7 reserved (ch=2,3,4), 32-bit bit-7, corrupt Verbatim rice_k, 0 Rice bytes */
+    for (size_t bad_rk_idx = 9U; bad_rk_idx <= 11U; ++bad_rk_idx) {
+        packet[bad_rk_idx] ^= 0x80U;
+        uint8_t bad_crc = ht306_crc8_update(0x00U, packet + 2U, sizeof(HT306_LosslessHeader_t) - 3U);
+        bad_crc = ht306_crc8_update(bad_crc, packet + sizeof(HT306_LosslessHeader_t), (packet[2] | (packet[3] << 8)) - sizeof(HT306_LosslessHeader_t));
+        packet[sizeof(HT306_LosslessHeader_t) - 1U] = bad_crc;
+        if (ht306_lossless_decode_frame(packet, (size_t)(packet[2] | (packet[3] << 8)), pcm_out, i2s_out, &dec_f) != HT306_CODEC_ERR_CORRUPT_STREAM) {
+            printf("[GAGAL] Bit-7 reserved pada rice_k[%zu] seharusnya ditolak sebagai CORRUPT_STREAM!\n", bad_rk_idx - 7U);
+            return 1;
+        }
+        packet[bad_rk_idx] ^= 0x80U;
+    }
+
+    /* Verbatim dengan rice_k[1] non-zero harus ditolak CORRUPT_STREAM */
+    packet[8] = 0x05U;
+    uint8_t v_crc = ht306_crc8_update(0x00U, packet + 2U, sizeof(HT306_LosslessHeader_t) - 3U);
+    v_crc = ht306_crc8_update(v_crc, packet + sizeof(HT306_LosslessHeader_t), (packet[2] | (packet[3] << 8)) - sizeof(HT306_LosslessHeader_t));
+    packet[sizeof(HT306_LosslessHeader_t) - 1U] = v_crc;
+    if (ht306_lossless_decode_frame(packet, (size_t)(packet[2] | (packet[3] << 8)), pcm_out, i2s_out, &dec_f) != HT306_CODEC_ERR_CORRUPT_STREAM) {
+        printf("[GAGAL] Verbatim dengan rice_k[1] non-zero harus ditolak sebagai CORRUPT_STREAM!\n");
+        return 1;
+    }
+
+    /* Non-verbatim non-silent 2-frame paket dengan 0 byte Rice -> CORRUPT_STREAM */
+    uint8_t trunc_pkt[sizeof(HT306_LosslessHeader_t) + 18U];
+    memset(trunc_pkt, 0, sizeof(trunc_pkt));
+    trunc_pkt[0] = (uint8_t)(HT306_SYNC_WORD & 0xFFU);
+    trunc_pkt[1] = (uint8_t)(HT306_SYNC_WORD >> 8U);
+    trunc_pkt[2] = (uint8_t)sizeof(trunc_pkt);
+    trunc_pkt[5] = HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_24;
+    trunc_pkt[6] = 2U; /* 2 frame membutuhkan minimal bit Rice */
+    uint8_t t_crc = ht306_crc8_update(0x00U, trunc_pkt + 2U, sizeof(HT306_LosslessHeader_t) - 3U);
+    t_crc = ht306_crc8_update(t_crc, trunc_pkt + sizeof(HT306_LosslessHeader_t), 18U);
+    trunc_pkt[sizeof(HT306_LosslessHeader_t) - 1U] = t_crc;
+    if (ht306_lossless_decode_frame(trunc_pkt, sizeof(trunc_pkt), pcm_out, i2s_out, &dec_f) != HT306_CODEC_ERR_CORRUPT_STREAM) {
+        printf("[GAGAL] Non-verbatim 2-frame tanpa byte Rice harus ditolak sebagai CORRUPT_STREAM!\n");
+        return 1;
+    }
+
+    generate_multichannel_96k_signal_32bit(pcm_in, HT306_SUBFRAME_SAMPLES, 0U, false);
+    size_t len32 = 0U;
+    if (ht306_lossless_encode_frame_shifted(
+            pcm_in, HT306_SUBFRAME_SAMPLES, 99U,
+            HT306_FLAG_RATE_96KHZ | HT306_FLAG_BITDEPTH_32, 0U,
+            packet, sizeof(packet), &len32) != HT306_CODEC_OK) {
+        return 1;
+    }
+    packet[7] |= 0x80U;
+    uint8_t bad_crc = ht306_crc8_update(0x00U, packet + 2U, sizeof(HT306_LosslessHeader_t) - 3U);
+    bad_crc = ht306_crc8_update(bad_crc, packet + sizeof(HT306_LosslessHeader_t), len32 - sizeof(HT306_LosslessHeader_t));
+    packet[sizeof(HT306_LosslessHeader_t) - 1U] = bad_crc;
+    if (ht306_lossless_decode_frame(packet, len32, pcm_out, i2s_out, &dec_f) != HT306_CODEC_ERR_CORRUPT_STREAM) {
+        printf("[GAGAL] Bit-7 pada paket 32-bit seharusnya ditolak sebagai CORRUPT_STREAM!\n");
+        return 1;
+    }
+
+    printf("  [LULUS] Mid-Side Lossless (FL/FR & SL/SR), Silent-Skip (14 B), & Fine-Shift 1-bit (0..15): 100%% Bit-Exact (corr=%zu B, mono=%zu B)\n",
+           corr_len, mono_len);
     return 0;
 }
 
@@ -929,7 +1309,16 @@ int main(void) {
     if (test_adaptive_pred_and_shift_codec() != 0) {
         return 1;
     }
+    if (test_packed_verbatim_12bit_and_10bit() != 0) {
+        return 1;
+    }
+    if (test_i2s_fade_in_and_underrun_refill() != 0) {
+        return 1;
+    }
+    if (test_mid_side_silent_skip_and_fine_shift() != 0) {
+        return 1;
+    }
 
-    printf("\n=== SEMUA 11 SUITE PENGUJIAN CODEC, I2S ENGINE & USB REASSEMBLER LULUS 100%% BIT-PERFECT ===\n");
+    printf("\n=== SEMUA 14 SUITE PENGUJIAN CODEC, I2S ENGINE & USB REASSEMBLER LULUS 100%% BIT-PERFECT ===\n");
     return 0;
 }

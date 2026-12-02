@@ -1,0 +1,652 @@
+{
+  ".agents/plugins/rtk/hooks.json": {
+    "mtime": 1795077223.89785,
+    "ast_hash": "aaf0810aa9bfb98aa1ddfb71e28fb7ba",
+    "semantic_hash": "aaf0810aa9bfb98aa1ddfb71e28fb7ba"
+  },
+  ".agents/plugins/rtk/plugin.json": {
+    "mtime": 1795077223.89785,
+    "ast_hash": "3e14fe092afee7b72e10e39b17429c6d",
+    "semantic_hash": "3e14fe092afee7b72e10e39b17429c6d"
+  },
+  "firmware/include/ht306_control.h": {
+    "mtime": 1796111707.2285986,
+    "ast_hash": "c05ac0ea075bddfee1a28d0f05ab8adc",
+    "semantic_hash": "c05ac0ea075bddfee1a28d0f05ab8adc"
+  },
+  "firmware/include/ht306_usb.h": {
+    "mtime": 1796111707.2285986,
+    "ast_hash": "740dc18f88d4112f8e7af6c31522c1de",
+    "semantic_hash": "740dc18f88d4112f8e7af6c31522c1de"
+  },
+  "firmware/include/i2s_engine.h": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "6da1b40c45c790d7d79d9ac5b4176429",
+    "semantic_hash": "6da1b40c45c790d7d79d9ac5b4176429"
+  },
+  "firmware/include/lossless_codec.h": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "051d4984687be6ec138c169a2a0c2237",
+    "semantic_hash": "051d4984687be6ec138c169a2a0c2237"
+  },
+  "firmware/include/tusb_config.h": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "c543feab6791459c5d677ba9f7403982",
+    "semantic_hash": "c543feab6791459c5d677ba9f7403982"
+  },
+  "firmware/src/ht306_control.c": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "fd724c3517860141059f76f9a99e3cab",
+    "semantic_hash": "fd724c3517860141059f76f9a99e3cab"
+  },
+  "firmware/src/i2s_engine.c": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "ff412173efbfe62772b82a2bd8c5f16e",
+    "semantic_hash": "ff412173efbfe62772b82a2bd8c5f16e"
+  },
+  "firmware/src/lossless_codec.c": {
+    "mtime": 1796203943.6141324,
+    "ast_hash": "393e79c078d8f127b12726b40ff9b9e0",
+    "semantic_hash": "393e79c078d8f127b12726b40ff9b9e0"
+  },
+  "firmware/src/main.c": {
+    "mtime": 1796203943.6141324,
+    "ast_hash": "108ed825e27d5f826bc32aff995e8c5a",
+    "semantic_hash": "108ed825e27d5f826bc32aff995e8c5a"
+  },
+  "firmware/src/usb_descriptors.c": {
+    "mtime": 1796203943.6141324,
+    "ast_hash": "260206a59c9bbb9da74ec24057722da1",
+    "semantic_hash": "260206a59c9bbb9da74ec24057722da1"
+  },
+  "firmware/tests/test_lossless_codec.c": {
+    "mtime": 1796203943.6157784,
+    "ast_hash": "c5fd82047cda93eb7a523a8295860c51",
+    "semantic_hash": "c5fd82047cda93eb7a523a8295860c51"
+  },
+  "pc_stream_app/src/app_state.cpp": {
+    "mtime": 1796111707.2336404,
+    "ast_hash": "07a4da3ac57ede28c034f1b18330468b",
+    "semantic_hash": "07a4da3ac57ede28c034f1b18330468b"
+  },
+  "pc_stream_app/src/app_state.h": {
+    "mtime": 1796203943.6180682,
+    "ast_hash": "b021862a09749506e52f178f69659b02",
+    "semantic_hash": "b021862a09749506e52f178f69659b02"
+  },
+  "pc_stream_app/src/audio_capture.cpp": {
+    "mtime": 1796203943.6186202,
+    "ast_hash": "2fb000d16b97c371ba512da56bc1ac65",
+    "semantic_hash": "2fb000d16b97c371ba512da56bc1ac65"
+  },
+  "pc_stream_app/src/audio_capture.h": {
+    "mtime": 1796203943.6186202,
+    "ast_hash": "d9c50168df7e969282f375d115a4685a",
+    "semantic_hash": "d9c50168df7e969282f375d115a4685a"
+  },
+  "pc_stream_app/src/audio_endpoint_helper.cpp": {
+    "mtime": 1796111707.2346144,
+    "ast_hash": "cbdc3c6cde14835e67ba3ffe812c0702",
+    "semantic_hash": "cbdc3c6cde14835e67ba3ffe812c0702"
+  },
+  "pc_stream_app/src/audio_endpoint_helper.h": {
+    "mtime": 1795077223.9495544,
+    "ast_hash": "f1f6d68cd13edb9a199ebc8e02903065",
+    "semantic_hash": "f1f6d68cd13edb9a199ebc8e02903065"
+  },
+  "pc_stream_app/src/audio_policy_manager.cpp": {
+    "mtime": 1796111707.2356007,
+    "ast_hash": "4fcaa65b5f71a395d17432ed7c3de718",
+    "semantic_hash": "4fcaa65b5f71a395d17432ed7c3de718"
+  },
+  "pc_stream_app/src/audio_policy_manager.h": {
+    "mtime": 1795844686.4825428,
+    "ast_hash": "0418feb2e466ad118241978e2af9529e",
+    "semantic_hash": "0418feb2e466ad118241978e2af9529e"
+  },
+  "pc_stream_app/src/audio_rate_dsp.h": {
+    "mtime": 1796203943.6186202,
+    "ast_hash": "fa5a96f0937d8ea2cfd3eab0e0c685d1",
+    "semantic_hash": "fa5a96f0937d8ea2cfd3eab0e0c685d1"
+  },
+  "pc_stream_app/src/main_webview.cpp": {
+    "mtime": 1796203943.6201875,
+    "ast_hash": "6d6a9c78ac534279e053a7db03f234d1",
+    "semantic_hash": "6d6a9c78ac534279e053a7db03f234d1"
+  },
+  "pc_stream_app/src/policy_config.h": {
+    "mtime": 1795077223.9551315,
+    "ast_hash": "e2fddcb967687704b12bad0549716e78",
+    "semantic_hash": "e2fddcb967687704b12bad0549716e78"
+  },
+  "pc_stream_app/src/usb_transport.cpp": {
+    "mtime": 1796203943.6201875,
+    "ast_hash": "d90b210b4dbe0a6d30e9fbf6a4008bf6",
+    "semantic_hash": "d90b210b4dbe0a6d30e9fbf6a4008bf6"
+  },
+  "pc_stream_app/src/usb_transport.h": {
+    "mtime": 1796203943.6201875,
+    "ast_hash": "72a66ba70f07709c49f161dd8d77821d",
+    "semantic_hash": "72a66ba70f07709c49f161dd8d77821d"
+  },
+  "pc_stream_app/tests/test_audio_rate_dsp.cpp": {
+    "mtime": 1796203943.6217487,
+    "ast_hash": "d29b6a566de49fc33a06df2962162862",
+    "semantic_hash": "d29b6a566de49fc33a06df2962162862"
+  },
+  "pc_stream_app/third_party/webview/webview.cc": {
+    "mtime": 1795077223.957149,
+    "ast_hash": "8308a29b788934ffede721816905171c",
+    "semantic_hash": "8308a29b788934ffede721816905171c"
+  },
+  "pc_stream_app/third_party/webview/webview.h": {
+    "mtime": 1795077223.9601605,
+    "ast_hash": "7f436ec22075ee582d88fcd3a69654eb",
+    "semantic_hash": "7f436ec22075ee582d88fcd3a69654eb"
+  },
+  "pc_stream_app/tools/bundle_ui.py": {
+    "mtime": 1796111707.2376127,
+    "ast_hash": "929422786c5376383f4c3120e0d96926",
+    "semantic_hash": "929422786c5376383f4c3120e0d96926"
+  },
+  "pc_stream_app/tools/setup_ht306_audio.ps1": {
+    "mtime": 1795077224.0067928,
+    "ast_hash": "a905024fdd4815536f783c96cd65fdb5",
+    "semantic_hash": "a905024fdd4815536f783c96cd65fdb5"
+  },
+  "pc_stream_app/ui/js/app.js": {
+    "mtime": 1796111707.2386122,
+    "ast_hash": "45e42a0395f0b82fb600a5f1919beaef",
+    "semantic_hash": "45e42a0395f0b82fb600a5f1919beaef"
+  },
+  "pc_stream_app/ui/js/i18n.js": {
+    "mtime": 1796203943.6250384,
+    "ast_hash": "dfec753608f0b34fdf3c2d00addea79a",
+    "semantic_hash": "dfec753608f0b34fdf3c2d00addea79a"
+  },
+  "pc_stream_app/ui/js/ipc.js": {
+    "mtime": 1795844686.49872,
+    "ast_hash": "293827b991e95600832ae9517b35bd71",
+    "semantic_hash": "293827b991e95600832ae9517b35bd71"
+  },
+  "pc_stream_app/ui/js/mixer.js": {
+    "mtime": 1796111707.2395985,
+    "ast_hash": "732e21d732069df3dd819faed14e1f04",
+    "semantic_hash": "732e21d732069df3dd819faed14e1f04"
+  },
+  "pc_stream_app/ui/js/profiles.js": {
+    "mtime": 1796111707.2395985,
+    "ast_hash": "c2edf23834a4568ea64222423224e76c",
+    "semantic_hash": "c2edf23834a4568ea64222423224e76c"
+  },
+  "pc_stream_app/ui/js/routing.js": {
+    "mtime": 1796111707.2395985,
+    "ast_hash": "7ed1dcff31a6743c83cad6dfa3d6b74d",
+    "semantic_hash": "7ed1dcff31a6743c83cad6dfa3d6b74d"
+  },
+  "pc_stream_app/ui/js/settings.js": {
+    "mtime": 1796111707.240634,
+    "ast_hash": "445c7d3fc7978ca7df13f41411cf31a3",
+    "semantic_hash": "445c7d3fc7978ca7df13f41411cf31a3"
+  },
+  "pc_stream_app/ui/js/stage3d.js": {
+    "mtime": 1796111707.240634,
+    "ast_hash": "364da0ab6c8d60c18be976c2aa61b89a",
+    "semantic_hash": "364da0ab6c8d60c18be976c2aa61b89a"
+  },
+  "pc_stream_app/ui/js/telemetry.js": {
+    "mtime": 1796111707.240634,
+    "ast_hash": "1382e7ad5e86b4ccccbedc91e19210eb",
+    "semantic_hash": "1382e7ad5e86b4ccccbedc91e19210eb"
+  },
+  "pc_stream_app/ui/js/test.js": {
+    "mtime": 1796203943.6250384,
+    "ast_hash": "321272aea5243b866e747a82dedec464",
+    "semantic_hash": "321272aea5243b866e747a82dedec464"
+  },
+  "pc_streamer/conftest.py": {
+    "mtime": 1795077224.0301366,
+    "ast_hash": "4b66b7dc21978cce9eb262e4cf6693dc",
+    "semantic_hash": "4b66b7dc21978cce9eb262e4cf6693dc"
+  },
+  "pc_streamer/ht306bridge/__init__.py": {
+    "mtime": 1795077224.0301366,
+    "ast_hash": "b6d7b602010eadceee868c5aaf696748",
+    "semantic_hash": "b6d7b602010eadceee868c5aaf696748"
+  },
+  "pc_streamer/ht306bridge/app.py": {
+    "mtime": 1795077224.0301366,
+    "ast_hash": "ff0ca91d9e9512c868385a79838d9b84",
+    "semantic_hash": "ff0ca91d9e9512c868385a79838d9b84"
+  },
+  "pc_streamer/ht306bridge/capture.py": {
+    "mtime": 1795077224.0301366,
+    "ast_hash": "9e0f88b77cc7734e5b134b4451b5332f",
+    "semantic_hash": "9e0f88b77cc7734e5b134b4451b5332f"
+  },
+  "pc_streamer/ht306bridge/cli.py": {
+    "mtime": 1795077224.0310862,
+    "ast_hash": "c51f7203bb65d6cdc4d9943a9fc5987d",
+    "semantic_hash": "c51f7203bb65d6cdc4d9943a9fc5987d"
+  },
+  "pc_streamer/ht306bridge/codec.py": {
+    "mtime": 1795077224.0310862,
+    "ast_hash": "ec461bbcf96e4e60e56a5ba79d267053",
+    "semantic_hash": "ec461bbcf96e4e60e56a5ba79d267053"
+  },
+  "pc_streamer/ht306bridge/discovery.py": {
+    "mtime": 1795077224.0310862,
+    "ast_hash": "02a08f2aa65d6c0d706c7adc88668fd6",
+    "semantic_hash": "02a08f2aa65d6c0d706c7adc88668fd6"
+  },
+  "pc_streamer/ht306bridge/engine.py": {
+    "mtime": 1795077224.0310862,
+    "ast_hash": "bbd45af818419ff3be874b1e65583a82",
+    "semantic_hash": "bbd45af818419ff3be874b1e65583a82"
+  },
+  "pc_streamer/ht306bridge/protocol.py": {
+    "mtime": 1795077224.0310862,
+    "ast_hash": "f49818d7cb4228a36cc054db58b1e163",
+    "semantic_hash": "f49818d7cb4228a36cc054db58b1e163"
+  },
+  "pc_streamer/ht306bridge/transport.py": {
+    "mtime": 1795077224.0320873,
+    "ast_hash": "2aa7d92606d7510f55b5bdc44874bfcd",
+    "semantic_hash": "2aa7d92606d7510f55b5bdc44874bfcd"
+  },
+  "pc_streamer/ht306bridge/ui_server.py": {
+    "mtime": 1795077224.0320873,
+    "ast_hash": "79a5aeef5cda7aa0811df967f42cb6b5",
+    "semantic_hash": "79a5aeef5cda7aa0811df967f42cb6b5"
+  },
+  "pc_streamer/src/main.c": {
+    "mtime": 1793132350.3319678,
+    "ast_hash": "0269b93a1927566e39f46197fa5528d0",
+    "semantic_hash": "0269b93a1927566e39f46197fa5528d0"
+  },
+  "pc_streamer/tests/__init__.py": {
+    "mtime": 1795077224.070323,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "pc_streamer/tests/conftest.py": {
+    "mtime": 1795077224.070323,
+    "ast_hash": "aacff5e295917d31a9cf3f05419f58a6",
+    "semantic_hash": "aacff5e295917d31a9cf3f05419f58a6"
+  },
+  "pc_streamer/tests/test_app.py": {
+    "mtime": 1795077224.0712957,
+    "ast_hash": "d21d3069cb969f68745299c188ab8119",
+    "semantic_hash": "d21d3069cb969f68745299c188ab8119"
+  },
+  "pc_streamer/tests/test_codec.py": {
+    "mtime": 1795077224.0712957,
+    "ast_hash": "56f2e3484bd8913f4809d186804983bf",
+    "semantic_hash": "56f2e3484bd8913f4809d186804983bf"
+  },
+  "pc_streamer/tests/test_discovery.py": {
+    "mtime": 1795077224.0712957,
+    "ast_hash": "659b7f3effe4a1fb80d8d4180bd6b278",
+    "semantic_hash": "659b7f3effe4a1fb80d8d4180bd6b278"
+  },
+  "pc_streamer/tests/test_engine.py": {
+    "mtime": 1795077224.0712957,
+    "ast_hash": "d79fca797c08e3e0e6b46e37d6b1ce10",
+    "semantic_hash": "d79fca797c08e3e0e6b46e37d6b1ce10"
+  },
+  "pc_streamer/tests/test_transport.py": {
+    "mtime": 1795077224.0712957,
+    "ast_hash": "47de87aa64f6b439a337b4c6e98568b3",
+    "semantic_hash": "47de87aa64f6b439a337b4c6e98568b3"
+  },
+  "pc_streamer/tests/test_ui_server.py": {
+    "mtime": 1795077224.0722947,
+    "ast_hash": "bb9b12b6e9f59d55b12fc962cf39d540",
+    "semantic_hash": "bb9b12b6e9f59d55b12fc962cf39d540"
+  },
+  "pc_streamer/tests_hw/test_hw_discovery.py": {
+    "mtime": 1795077224.0722947,
+    "ast_hash": "8cc79c95503d9a58af54626586a683f3",
+    "semantic_hash": "8cc79c95503d9a58af54626586a683f3"
+  },
+  "pc_streamer/tests_hw/test_hw_stream.py": {
+    "mtime": 1795077224.0722947,
+    "ast_hash": "4bb753cf4d71bdb93f22cdd8a70f1869",
+    "semantic_hash": "4bb753cf4d71bdb93f22cdd8a70f1869"
+  },
+  "tests/verify_end_to_end.py": {
+    "mtime": 1796111707.2436144,
+    "ast_hash": "13f89dee50f81af33a5a011e8c6ff349",
+    "semantic_hash": "13f89dee50f81af33a5a011e8c6ff349"
+  },
+  ".agents/plugins/rtk/rules/AGENTS.md": {
+    "mtime": 1795077223.89785,
+    "ast_hash": "7061e19dadae6d89bddc6b085d69022e",
+    "semantic_hash": "7061e19dadae6d89bddc6b085d69022e"
+  },
+  "DESIGN.md": {
+    "mtime": 1796111707.2230854,
+    "ast_hash": "c925d41d74adc7ea25aa6e26619c3509",
+    "semantic_hash": "c925d41d74adc7ea25aa6e26619c3509"
+  },
+  "README.id.md": {
+    "mtime": 1796203944.2063582,
+    "ast_hash": "0969bcbd2de59d9b54bd3cf69528c20c",
+    "semantic_hash": "0969bcbd2de59d9b54bd3cf69528c20c"
+  },
+  "README.md": {
+    "mtime": 1796203944.2063582,
+    "ast_hash": "75273ebb1d60cbd3a3d2efca0b4d0a72",
+    "semantic_hash": "75273ebb1d60cbd3a3d2efca0b4d0a72"
+  },
+  "docs/01_Hardware_Architecture_and_Mod_Guide.id.md": {
+    "mtime": 1795844686.458208,
+    "ast_hash": "73a90102ffcabc95f3e15a7d452cac47",
+    "semantic_hash": "73a90102ffcabc95f3e15a7d452cac47"
+  },
+  "docs/01_Hardware_Architecture_and_Mod_Guide.md": {
+    "mtime": 1795844686.4592075,
+    "ast_hash": "8ced767f8ad132dade9c6861196962fa",
+    "semantic_hash": "8ced767f8ad132dade9c6861196962fa"
+  },
+  "docs/02_Lossless_96kHz_Codec_Specification.id.md": {
+    "mtime": 1796111707.2240858,
+    "ast_hash": "067756787a7b139358385efdb8f08847",
+    "semantic_hash": "067756787a7b139358385efdb8f08847"
+  },
+  "docs/02_Lossless_96kHz_Codec_Specification.md": {
+    "mtime": 1796111707.2240858,
+    "ast_hash": "2aa2659e94b1b91e29f7dbcec11e6701",
+    "semantic_hash": "2aa2659e94b1b91e29f7dbcec11e6701"
+  },
+  "docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md": {
+    "mtime": 1796111707.2240858,
+    "ast_hash": "ea0698db38c66fed9910893424873c5d",
+    "semantic_hash": "ea0698db38c66fed9910893424873c5d"
+  },
+  "docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md": {
+    "mtime": 1796111707.2250848,
+    "ast_hash": "bef7fa77d62eab180bf72a33154f92d7",
+    "semantic_hash": "bef7fa77d62eab180bf72a33154f92d7"
+  },
+  "docs/04_Build_Flash_and_JRiver_Setup.id.md": {
+    "mtime": 1796203944.206913,
+    "ast_hash": "b44de06d10c65591d02e6fa47e2a5172",
+    "semantic_hash": "b44de06d10c65591d02e6fa47e2a5172"
+  },
+  "docs/04_Build_Flash_and_JRiver_Setup.md": {
+    "mtime": 1796203944.206913,
+    "ast_hash": "d086b872baee1f1c418dd1000c0e882e",
+    "semantic_hash": "d086b872baee1f1c418dd1000c0e882e"
+  },
+  "docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md": {
+    "mtime": 1796111707.2250848,
+    "ast_hash": "d37b083fd1893552739a1f46a1d51024",
+    "semantic_hash": "d37b083fd1893552739a1f46a1d51024"
+  },
+  "docs/05_PC_Audio_Bridge_PRD_and_Architecture.md": {
+    "mtime": 1796111707.2250848,
+    "ast_hash": "7a0e083e394a299605278596af5b6704",
+    "semantic_hash": "7a0e083e394a299605278596af5b6704"
+  },
+  "docs/06_JRiver_Audio_Data_Topology.id.md": {
+    "mtime": 1795844686.4633005,
+    "ast_hash": "282d00bbd68f524247aff7c8028b67be",
+    "semantic_hash": "282d00bbd68f524247aff7c8028b67be"
+  },
+  "docs/06_JRiver_Audio_Data_Topology.md": {
+    "mtime": 1795844686.4643006,
+    "ast_hash": "1218648435f671a467de2186a4ae3696",
+    "semantic_hash": "1218648435f671a467de2186a4ae3696"
+  },
+  "docs/07_Complete_Architecture_and_Topology.id.md": {
+    "mtime": 1796111707.2260861,
+    "ast_hash": "88eba3f870e3f7a94418995dcb734024",
+    "semantic_hash": "88eba3f870e3f7a94418995dcb734024"
+  },
+  "docs/07_Complete_Architecture_and_Topology.md": {
+    "mtime": 1796111707.2260861,
+    "ast_hash": "37b17b9af6104675bedfcdcab116ec10",
+    "semantic_hash": "37b17b9af6104675bedfcdcab116ec10"
+  },
+  "docs/08_Credits_and_Acknowledgments.id.md": {
+    "mtime": 1795077223.9026577,
+    "ast_hash": "f62e2012ef19ab069d0ade336ce91c15",
+    "semantic_hash": "f62e2012ef19ab069d0ade336ce91c15"
+  },
+  "docs/08_Credits_and_Acknowledgments.md": {
+    "mtime": 1795077223.9032395,
+    "ast_hash": "830a01529683621db9a4275079abbcba",
+    "semantic_hash": "830a01529683621db9a4275079abbcba"
+  },
+  "docs/decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.id.md": {
+    "mtime": 1795077223.9032395,
+    "ast_hash": "f26ffca0951ed0fc0fa3229f1ebae499",
+    "semantic_hash": "f26ffca0951ed0fc0fa3229f1ebae499"
+  },
+  "docs/decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.md": {
+    "mtime": 1795077223.9032395,
+    "ast_hash": "eff604e7745d4c6209cab7990233427a",
+    "semantic_hash": "eff604e7745d4c6209cab7990233427a"
+  },
+  "docs/decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.id.md": {
+    "mtime": 1795077223.9037645,
+    "ast_hash": "f3e39037ae7cb9715198c40062051099",
+    "semantic_hash": "f3e39037ae7cb9715198c40062051099"
+  },
+  "docs/decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.md": {
+    "mtime": 1795077223.9124424,
+    "ast_hash": "65807a8aa445a2d7b7a2ee3a5a449213",
+    "semantic_hash": "65807a8aa445a2d7b7a2ee3a5a449213"
+  },
+  "docs/decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.id.md": {
+    "mtime": 1795077223.912932,
+    "ast_hash": "56438705c224fe04e3e78a1e74184f7e",
+    "semantic_hash": "56438705c224fe04e3e78a1e74184f7e"
+  },
+  "docs/decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md": {
+    "mtime": 1795077223.912932,
+    "ast_hash": "39067453b8b41c887374bcaf413c6bc4",
+    "semantic_hash": "39067453b8b41c887374bcaf413c6bc4"
+  },
+  "docs/intent/next-development-phase.md": {
+    "mtime": 1795844686.466299,
+    "ast_hash": "027f67e2fbb797fc4661cb9f48686301",
+    "semantic_hash": "027f67e2fbb797fc4661cb9f48686301"
+  },
+  "docs/intent/rencana-publikasi-jurnal-internasional.md": {
+    "mtime": 1795844686.4672995,
+    "ast_hash": "b2b9d114987cafa5a4be241f34e8e463",
+    "semantic_hash": "b2b9d114987cafa5a4be241f34e8e463"
+  },
+  "firmware/CMakeLists.txt": {
+    "mtime": 1796203943.6125765,
+    "ast_hash": "f757e3a1ee5149a1894cab733e43547a",
+    "semantic_hash": "f757e3a1ee5149a1894cab733e43547a"
+  },
+  "pc_stream_app/CMakeLists.txt": {
+    "mtime": 1796111707.2325985,
+    "ast_hash": "865ca23ccf8a33680ca497678de29400",
+    "semantic_hash": "865ca23ccf8a33680ca497678de29400"
+  },
+  "pc_stream_app/third_party/webview2/LICENSE.txt": {
+    "mtime": 1795077223.9601605,
+    "ast_hash": "cc79fe00ada185a51d411c9f952ea4e0",
+    "semantic_hash": "cc79fe00ada185a51d411c9f952ea4e0"
+  },
+  "pc_stream_app/third_party/webview2/NOTICE.txt": {
+    "mtime": 1795077223.9611654,
+    "ast_hash": "3d2ed8a23c0486edd071e1e1c524d60d",
+    "semantic_hash": "3d2ed8a23c0486edd071e1e1c524d60d"
+  },
+  "pc_stream_app/tools/vbcable/readme.txt": {
+    "mtime": 1795077224.0087283,
+    "ast_hash": "6dd0e45d6d71615bd8108900db1c6800",
+    "semantic_hash": "6dd0e45d6d71615bd8108900db1c6800"
+  },
+  "pc_stream_app/ui/index.html": {
+    "mtime": 1796203943.62441,
+    "ast_hash": "8686ae06924add8a979a63403c3c4cf5",
+    "semantic_hash": "8686ae06924add8a979a63403c3c4cf5"
+  },
+  "pc_stream_app/ui/shell.html": {
+    "mtime": 1796111707.241615,
+    "ast_hash": "1e567f81995889659f38cc30e42295aa",
+    "semantic_hash": "1e567f81995889659f38cc30e42295aa"
+  },
+  "pc_stream_app/ui/views/tab_dashboard.html": {
+    "mtime": 1796111707.241615,
+    "ast_hash": "cd7b43bd9f4c413fe80c77a510a5a2b5",
+    "semantic_hash": "cd7b43bd9f4c413fe80c77a510a5a2b5"
+  },
+  "pc_stream_app/ui/views/tab_mixer.html": {
+    "mtime": 1796111707.241615,
+    "ast_hash": "0dde0e84a2f1b580afe5b1b57dd4ab16",
+    "semantic_hash": "0dde0e84a2f1b580afe5b1b57dd4ab16"
+  },
+  "pc_stream_app/ui/views/tab_profiles.html": {
+    "mtime": 1796111707.241615,
+    "ast_hash": "955e78fb266f65f3a4370ec56ea9313e",
+    "semantic_hash": "955e78fb266f65f3a4370ec56ea9313e"
+  },
+  "pc_stream_app/ui/views/tab_routing.html": {
+    "mtime": 1796111707.241615,
+    "ast_hash": "4b4d6f450c8865cc8f07f02ffebcd971",
+    "semantic_hash": "4b4d6f450c8865cc8f07f02ffebcd971"
+  },
+  "pc_stream_app/ui/views/tab_system.html": {
+    "mtime": 1796111707.2426226,
+    "ast_hash": "40bf76934fd2c45c55418ff89200e2e2",
+    "semantic_hash": "40bf76934fd2c45c55418ff89200e2e2"
+  },
+  "pc_stream_app/ui/views/tab_test.html": {
+    "mtime": 1796203943.62556,
+    "ast_hash": "cceed2b4286985e3e0367046097c21b8",
+    "semantic_hash": "cceed2b4286985e3e0367046097c21b8"
+  },
+  "pc_streamer/CMakeLists.txt": {
+    "mtime": 1793130135.2344868,
+    "ast_hash": "6b6098439aa6225c3b1378da0a13fd66",
+    "semantic_hash": "6b6098439aa6225c3b1378da0a13fd66"
+  },
+  "pc_streamer/design.md": {
+    "mtime": 1795077224.0301366,
+    "ast_hash": "baf601da1499f6c28aaa8f1213541750",
+    "semantic_hash": "baf601da1499f6c28aaa8f1213541750"
+  },
+  "pc_streamer/ht306bridge/web/index.html": {
+    "mtime": 1795077224.0330894,
+    "ast_hash": "f85b5dc9118c1e48a4b827bf1cf3bcd3",
+    "semantic_hash": "f85b5dc9118c1e48a4b827bf1cf3bcd3"
+  },
+  "pc_streamer/stitch_design_system_implementation/5.1_acoustic_sweep_speaker_test_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0340855,
+    "ast_hash": "5fde9fdb13a3e20d72c91c8b9d9b0ee5",
+    "semantic_hash": "5fde9fdb13a3e20d72c91c8b9d9b0ee5"
+  },
+  "pc_streamer/stitch_design_system_implementation/6_channel_mixer_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0386474,
+    "ast_hash": "320a43824c1df2c32ff4d77343b850ca",
+    "semantic_hash": "320a43824c1df2c32ff4d77343b850ca"
+  },
+  "pc_streamer/stitch_design_system_implementation/design.md": {
+    "mtime": 1795077224.0436645,
+    "ast_hash": "baf601da1499f6c28aaa8f1213541750",
+    "semantic_hash": "baf601da1499f6c28aaa8f1213541750"
+  },
+  "pc_streamer/stitch_design_system_implementation/direct_i2s_precision_audio/DESIGN.md": {
+    "mtime": 1795077224.0436645,
+    "ast_hash": "2d021bc54630fe6d52464c42f38ae4e9",
+    "semantic_hash": "2d021bc54630fe6d52464c42f38ae4e9"
+  },
+  "pc_streamer/stitch_design_system_implementation/log_diagnostics_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0451736,
+    "ast_hash": "8bc9f35702f7f1cdca101fb491068931",
+    "semantic_hash": "8bc9f35702f7f1cdca101fb491068931"
+  },
+  "pc_streamer/stitch_design_system_implementation/main_dashboard_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0502024,
+    "ast_hash": "c05abe50e8aa26b3a90c3b6276d5a14e",
+    "semantic_hash": "c05abe50e8aa26b3a90c3b6276d5a14e"
+  },
+  "pc_streamer/stitch_design_system_implementation/profiles_auto_switch_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0541954,
+    "ast_hash": "da1fbee86691bade15611f19adc3f198",
+    "semantic_hash": "da1fbee86691bade15611f19adc3f198"
+  },
+  "pc_streamer/stitch_design_system_implementation/routing_channel_mapping_matrix_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.060738,
+    "ast_hash": "4c67ec6ce5d5c5b45b51b165efeb3911",
+    "semantic_hash": "4c67ec6ce5d5c5b45b51b165efeb3911"
+  },
+  "pc_streamer/stitch_design_system_implementation/settings_preferences_lg_ht306_audio_bridge/code.html": {
+    "mtime": 1795077224.0652697,
+    "ast_hash": "d0f4bc3f893f622eead5c2142f2c1d58",
+    "semantic_hash": "d0f4bc3f893f622eead5c2142f2c1d58"
+  },
+  "tasks/pc_app_plan.md": {
+    "mtime": 1795077224.0722947,
+    "ast_hash": "80d376dfce5ccb875fa5985eef09043f",
+    "semantic_hash": "80d376dfce5ccb875fa5985eef09043f"
+  },
+  "tasks/plan.md": {
+    "mtime": 1795077224.0722947,
+    "ast_hash": "3ff1175fa02fa51669cca732770217fb",
+    "semantic_hash": "3ff1175fa02fa51669cca732770217fb"
+  },
+  "tasks/todo.md": {
+    "mtime": 1796111707.2436144,
+    "ast_hash": "732c108d278e51fb96baefd66734a18d",
+    "semantic_hash": "732c108d278e51fb96baefd66734a18d"
+  },
+  "docs/images/ht306-dashboard-ui.png": {
+    "mtime": 1796111707.2265913,
+    "ast_hash": "ededb56e39238b000bd5eaba1311aafe",
+    "semantic_hash": "ededb56e39238b000bd5eaba1311aafe"
+  },
+  "docs/images/ht306-rp2350-hardware.jpg": {
+    "mtime": 1796112040.5393994,
+    "ast_hash": "1491405d2c5be97b8c18de8801a2878e",
+    "semantic_hash": "1491405d2c5be97b8c18de8801a2878e"
+  },
+  "docs/skema_injeksi_i2s_ht306_sn74lvc244a.svg": {
+    "mtime": 1795077223.912932,
+    "ast_hash": "1e43dfdcf0ee829d4d29b0737a520f72",
+    "semantic_hash": "1e43dfdcf0ee829d4d29b0737a520f72"
+  },
+  "pc_streamer/stitch_design_system_implementation/5.1_acoustic_sweep_speaker_test_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.0386474,
+    "ast_hash": "09d2bb0f032c2001e1de681b1fdd3cf0",
+    "semantic_hash": "09d2bb0f032c2001e1de681b1fdd3cf0"
+  },
+  "pc_streamer/stitch_design_system_implementation/6_channel_mixer_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.0436645,
+    "ast_hash": "947b630b2b7d4d00b3f3d74fbab970ba",
+    "semantic_hash": "947b630b2b7d4d00b3f3d74fbab970ba"
+  },
+  "pc_streamer/stitch_design_system_implementation/log_diagnostics_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.0502024,
+    "ast_hash": "8ddba99cd0ab91c3bfa15e1ee5cfa15d",
+    "semantic_hash": "8ddba99cd0ab91c3bfa15e1ee5cfa15d"
+  },
+  "pc_streamer/stitch_design_system_implementation/main_dashboard_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.0541954,
+    "ast_hash": "ec762e01fec85bc5a14591fb0048dca5",
+    "semantic_hash": "ec762e01fec85bc5a14591fb0048dca5"
+  },
+  "pc_streamer/stitch_design_system_implementation/profiles_auto_switch_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.059739,
+    "ast_hash": "8ac0b8662d2a51f84369c8fca5328698",
+    "semantic_hash": "8ac0b8662d2a51f84369c8fca5328698"
+  },
+  "pc_streamer/stitch_design_system_implementation/routing_channel_mapping_matrix_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.0652697,
+    "ast_hash": "c84b89426d19473d94ad224d42710b77",
+    "semantic_hash": "c84b89426d19473d94ad224d42710b77"
+  },
+  "pc_streamer/stitch_design_system_implementation/settings_preferences_lg_ht306_audio_bridge/screen.png": {
+    "mtime": 1795077224.070323,
+    "ast_hash": "705f010f91ff1635bb827d7621d59814",
+    "semantic_hash": "705f010f91ff1635bb827d7621d59814"
+  }
+}

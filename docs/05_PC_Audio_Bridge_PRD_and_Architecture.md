@@ -33,29 +33,29 @@ flowchart TD
         APP --> VOL --> VDEV
     end
 
-    subgraph BRIDGE["HT306 PC Audio Bridge Application (User Space)"]
-        CAP["WASAPI Real-Time Capture Client\n(Event-Driven, 48k/96k PCM, Micro-ASRC & Lip-Sync 0..200 ms)"]
-        ENC["Real-Time Adaptive Delta-Rice Encoder\n(Order 0/1/2/4 + Wasted-Bits + TPDF Guard, 48 Samples, CRC-8)"]
-        USB_TX["WinUSB Async Bulk Transmitter (4-Slot Overlapped)\n(Batch: 10 Subframes / 4096 B, EP 0x03 OUT + EP 0x83 IN Feedback)"]
-        MON["Serial Diagnostic & Heartbeat Client\n(Reads COM4 CDC ACM, Real-time Watermark & Stats)"]
-        UI["WebView2 UI / System Tray + config.json\n(Sample Rate, Throughput, Volume, Delay, Buffer Health)"]
+    subgraph BRIDGE["HT306 PC Audio Bridge Application (Native C++17 User Space — pc_stream_app)"]
+        CAP["WASAPI Real-Time Capture + DSP Chain\n(48k/96k Sinc+ASRC, StudioSurroundShaper, Limiter,\nTime-Alignment 0..25ms, Lip-Sync 0..200ms, Topology)"]
+        ENC["Opsi B Lossless Encoder & Hybrid ABR\n(Mid-Side, 0x7F Skip, Fine-Shift 1-bit, Verbatim 32..10b\nVBV 960 KB/s + EWMA + BBA + QPC Guard | Experiment Mode)"]
+        USB_TX["WinUSB Async Bulk Transmitter (8-Slot OVERLAPPED)\n(Batch <= 6 Subframes / 3,584 B, EP 0x03 OUT + EP 0x83 IN)"]
+        MON["Serial Diagnostic & Feedback Client\n(COMx CDC ACM + QPC Stall & Ring Telemetry)"]
+        UI["Hallmark Swiss Console WebView2 (6 Tabs + 3D Stage)\n(%APPDATA%\\HT306Bridge\\config.json + System Tray)"]
 
         VDEV -->|"Audio Stream"| CAP
-        CAP -->|"Raw PCM Frames"| ENC
+        CAP -->|"PCM24 Frames"| ENC
         ENC -->|"Lossless Packets (0xA55A)"| USB_TX
-        MON <-->|"Diagnostics"| UI
+        MON <-->|"Telemetry & Controls"| UI
     end
 
-    subgraph RP2350["Waveshare RP2350-Zero (USB Bridge Hardware)"]
-        EP["WinUSB Bulk EP 0x03 OUT / 0x83 IN + CDC ACM"]
-        C0["Core 0: USB Task, Feedback Queue & 64-Byte Reassembler"]
-        C1["Core 1: Lossless Unpacker (< 0.03 ms in SRAM)"]
-        DMA["Chained Ring Buffer DMA Ping-Pong (128 Blocks)"]
-        PIO["PIO0 4-Lane Synchronous I2S Engine (48 / 96 kHz)"]
+    subgraph RP2350["Waveshare RP2350-Zero (USB Bridge Hardware — copy_to_ram SRAM)"]
+        EP["WinUSB Bulk EP 0x03 OUT / EP 0x83 IN + CDC ACM"]
+        C0["Core 0: USBCTRL_IRQ (512B RX Buf), 14B Stream Reassembler & EP 0x83 ACK"]
+        C1["Core 1: Opsi B Lossless Unpacker (< 0.03 ms in SRAM)"]
+        DMA["Chained Ping-Pong DMA (128 Blocks, Fast-Refill 16, Q16 Fade-In)"]
+        PIO["PIO0 4-Lane Synchronous I2S (147.43 MHz Exact Integer Clock Lock)"]
 
         USB_TX -->|"USB Cable (WinUSB)"| EP
         EP --> C0 --> C1 --> DMA --> PIO
-        C0 -.->|"Heartbeat & Stats"| MON
+        C0 -.->|"Queue Feedback & Stats"| MON
     end
 
     subgraph HT306["LG HT306 Home Theater Hardware"]
@@ -79,27 +79,22 @@ flowchart TD
 * **Latency Profile:** Uses event-driven buffering with buffer durations between `3 ms` and `10 ms`.
 * **Formats Handled:** Accepts 48.000 Hz and 96.000 Hz, 16-bit, 24-bit, and 32-bit float PCM; normalizes seamlessly to 24-bit signed PCM integers for the encoder.
 
-### FR-02: Device Auto-Discovery & WinUSB Bulk Transport
+### FR-02: Device Auto-Discovery & 8-Slot Async WinUSB Bulk Transport
 * **Target Hardware ID:** `VID: 0x2E8A`, `PID: 0x4306`.
-* **Interface:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, batched up to 10 subframes / 4096 B) and Endpoint `0x83` IN (USB Feedback for *closed-loop Micro-ASRC* in Desktop Mode).
-* **Connection Lifecycle:**
-  - Auto-detects device insertion and removal.
-  - Automatically re-establishes pipe without crashing if USB cable is detached.
-  - Employs non-blocking asynchronous I/O with circular chunk buffer and safe async drain guards.
+* **Interface:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, **`8` asynchronous `OVERLAPPED` TX slots**, batched up to **`6 subframes / 3,584 B`**) and Endpoint `0x83` IN (USB Feedback for *closed-loop Micro-ASRC*, *Integer Clock Lock*, and BBA queue control).
+* **Connection & Stall Lifecycle:**
+  - Auto-detects device insertion, removal, and Windows Sleep/Resume transitions (`HandleSystemResume()` cancels/drains pending `OVERLAPPED` I/O safely).
+  - Measures USB host scheduling stall debt via `QueryPerformanceCounter` (`>= 10 ms` cumulative / `>= 16 ms` single wait, `-3 ms` decay).
 
-### FR-03: Real-Time Delta-Rice Lossless Packing
+### FR-03: Opsi B Lossless Compression & Hybrid ABR (`AdaptiveUsbBudgetController`)
 * **Frame Size:** 48 samples per channel per sub-frame (`0.5 ms` @ 96 kHz, `1.0 ms` @ 48 kHz).
-* **Packet Structure (`HT306_LosslessHeader_t` — 14 Bytes):**
-  ```
-  [Sync Word: 0xA55A (2B)] [Packet Len (2B)] [Seq (1B)] [Flags (1B)] [NumFrames (1B)]
-  [Rice K: 6B] [Payload CRC-8: 1B] [Anchor Samples: 18B] [Bitstream Residuals: ~300-450B]
-  ```
-* **Throughput Guarantee (`<= 680 KiB/s`):** Enforces USB 1.1 TT ceiling at `<= 348 B/pkt @ 96 kHz` and `<= 696 B/pkt @ 48 kHz`. Within the ceiling, audio streams at **full 24-bit (*bit-exact*)**; during dense extreme transients exceeding the ceiling, the encoder steps down in 2-bit increments (`shift_code 1..7`, e.g., `22-bit` / `20-bit`) with **TPDF dither** and **~60 ms hysteresis**, automatically recovering to full 24-bit afterward.
+* **Opsi B Compression Tools:** Adaptive Order `0/1/2/4` predictors, `0x7F` Silent-Channel Skip (`0` bits), Pairwise Mid-Side Stereo (`FL/FR`, `SL/SR`), 1-bit Fine-Shift (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), and Packed Verbatim fallback (`32b 1,166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
+* **Hybrid ABR Guarantee (`<= 960 KB/s`):** Combines **VBV Leaky-Bucket** (`960 KB/s` drain, `8,192 B` 1-bit / `16,384 B` 2-bit step-down), **Slow EWMA** (`> 1,040 KB/s`), **RP2350 BBA** (`Q < 24` / `< 12` / `>= 42`), and **QPC TX Stall** signals. Audio stays **24-bit bit-exact** under normal headroom, trims in **1-bit fine increments with TPDF dither** down to a **`16-bit` floor** under sustained load, and recovers after **`1,500 ms`** stability (`<= 950 / <= 915 KB/s`), with manual **`Mode Experiment` (`1..24 bit`)** bypass available in UI.
 
-### FR-04: Bit-Perfect Integrity, Synchronization & Persistence
-* **Audiophile Pass-Through (Bit-Perfect Mode):** Samples bypass gain/DSP/lip-sync delay completely, while clock synchronization is driven by RP2350 hardware **Hysteretic PLL** (`48k step=2`, `96k step=1`).
-* **Desktop Mode Processing:** Supports per-channel gain, *Studio Surround Shaper*, **AV Lip-Sync Delay (`0–200 ms`, 6-ch circular buffer)**, and **Micro-ASRC** driven by EP `0x83` queue feedback.
-* **Configuration Persistence:** Application settings (mode, profile, `active_device_id`, volume, sample rate mode, limiter, `lip_sync_delay_ms`, routing preset/map, trims/mutes/solos/phase) persist automatically to `%APPDATA%\HT306Bridge\config.json` and restore on startup.
+### FR-04: Bit-Perfect Integrity, DSP Filter Chain & Persistence
+* **Audiophile Pass-Through (Bit-Perfect Mode):** Bypasses gain, biquads, fold-down, time-alignment, and lip-sync delay completely, delegating clock sync to RP2350 hardware **Hysteretic PLL** (`48k step=2`, `96k step=1`).
+* **Desktop & Direct DSP Filters:** Includes `StudioSurroundShaper` Butterworth biquads (`LFE 24–110 Hz`, `Surround 120 Hz–6.5 kHz + 15 ms Haas` or discrete `24 Hz HPF + 12 kHz air LPF`), `ApplyOutputTopology` (`2.0..5.1`), `tanh()` soft limiter, spatial Time-Alignment (`0..25 ms`), **AV Lip-Sync Delay (`0–200 ms`)**, and **Micro-ASRC** locked to `EP 0x83`.
+* **Configuration Persistence:** Settings persist automatically to `%APPDATA%\HT306Bridge\config.json` (profiles, routing matrix, speaker geometry, `experiment_mode` / `experiment_bit_depth`, sample rate lock, language) and restore on startup.
 
 ### FR-05: Real-Time Diagnostic & Serial HUD
 * Connects concurrently to CDC ACM Serial (`COM4`) to poll RP2350 real-time status:
@@ -109,51 +104,49 @@ flowchart TD
 
 ---
 
-## 4. Tech Stack & Directory Structure
+## 4. Production Tech Stack & Directory Structure (`pc_stream_app/`)
 
-### Tech Stack
-* **Language & Core:** Python 3.10+ (Primary CLI/GUI Engine) with C++20 fallback core (`pc_streamer`).
-* **Audio Capture:** Windows Native WASAPI via `ctypes` (direct `ole32.dll` / `mmdeviceapi.h` COM interface) or lightweight `soundcard`.
-* **USB Communication:** Direct `winusb.dll` and `setupapi.dll` (100% native Windows built-in; **no external drivers or zadig required**).
-* **Executable Build:** Standalone single-file `.exe` via PyInstaller (Zero Python installation required for end-users).
+### Production Tech Stack
+* **Native Host & Audio Engine:** C++17 (`ht306_desktop_app.exe`), Win32 + COM (`ole32.dll` / `mmdeviceapi.h` / `audioclient.h`) running on an **MMCSS `Pro Audio`** priority capture thread with `< 35 MB` RAM overhead.
+* **USB Communication:** Direct native `winusb.dll` + `setupapi.dll` (**`8-slot` asynchronous `OVERLAPPED` I/O**, driverless via firmware Microsoft OS 2.0 descriptors).
+* **Desktop UI:** **Microsoft Edge WebView2** rendering a single-file bundled **Hallmark v2.0.0 Swiss Console** (`6 tabs`: Dashboard, Mixer, Routing Matrix, 3D Point-Cloud Acoustic Test, Profiles & Experiment Mode, System & Diagnostics) assembled via `bundle_ui.py`.
+* **Legacy Prototype (`pc_streamer/`):** Python 3.10+ prototype & C test harness kept for protocol verification and reference.
 
-### Project Layout
+### Production Host Layout
 ```text
-pc_streamer/
-├── CMakeLists.txt                 # Native C++ build configuration
+pc_stream_app/
+├── CMakeLists.txt                   # C++17 desktop companion + GoogleTest-free CTest unit targets
 ├── src/
-│   ├── main.c                     # Standalone C streamer test harness
-│   └── (C++ implementation)
-├── ht306_bridge/                  # Python-based Companion Application
-│   ├── __init__.py
-│   ├── app.py                     # Main application entry point & CLI/GUI
-│   ├── audio_capture.py           # WASAPI Loopback / Virtual Sink capture client
-│   ├── lossless_encoder.py        # Real-time Delta-Rice 96 kHz 24-bit encoder
-│   ├── winusb_transport.py        # Native winusb.dll wrapper for RP2350 bulk endpoint
-│   ├── cdc_monitor.py             # COM4 serial diagnostics reader
-│   └── ui_tray.py                 # System Tray icon & status HUD
-├── run_bridge.bat                 # One-click launch script
-└── tests/
-    └── test_bridge_loopback.py    # Automated audio loopback pipeline test
+│   ├── main_webview.cpp             # Win32 host window, WebView2 JSON-RPC, PolicyWorker, Sleep/Wake hooks
+│   ├── app_state.h / .cpp           # Thread-safe POD DSP snapshots, telemetry, logs & config persistence
+│   ├── audio_capture.h / .cpp       # WASAPI eCapture/eRender loop, 6-ch filter chain & USB batch dispatch
+│   ├── audio_rate_dsp.h             # Polyphase Blackman Sinc/ASRC, StudioSurroundShaper, Hybrid ABR
+│   ├── usb_transport.h / .cpp       # 8-slot async OVERLAPPED WinUSB EP 0x03/0x83 + QPC stall + CDC monitor
+│   ├── audio_policy_manager.h/.cpp  # COM IPolicyConfig VB-Cable auto-activation & hotplug default switch
+│   └── audio_endpoint_helper.h/.cpp # Windows MMDevice endpoint enumeration
+├── tools/bundle_ui.py               # CSS/JS minifying & single-file index.html verifier/assembler
+├── ui/                              # Swiss Console HTML/CSS/JS modular source (6 tabs + 3D Stage Canvas)
+└── tests/test_audio_rate_dsp.cpp    # Unit tests: resampler, shaper, ABR VBV/EWMA/BBA/QPC & codec
 ```
 
 ---
 
-## 5. Commands
+## 5. Build & Verification Commands
 
 ```powershell
-# 1. Run Bridge Application in development mode
-python pc_streamer/ht306_bridge/app.py
+# 1. Configure & build Native C++17 Desktop App (w64devkit / Ninja)
+cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build pc_stream_app/build --target ht306_desktop_app test_audio_rate_dsp
 
-# 2. Run with specific mode (e.g. System Loopback or Virtual Cable)
-python pc_streamer/ht306_bridge/app.py --device "CABLE Output" --rate 96000
+# 2. Bundle single-file UI & verify asset integrity
+python pc_stream_app/tools/bundle_ui.py --inline-scripts --verify
 
-# 3. Verify End-to-End Encoding & USB Pipe
+# 3. Run C++ DSP/ABR/Codec unit tests + End-to-End Python codec/PIO suite
+ctest --test-dir pc_stream_app/build --output-on-failure
 python tests/verify_end_to_end.py
-
-# 4. Package into standalone Windows Executable (ht306_bridge.exe)
-pyinstaller --onefile --name "HT306_Audio_Bridge" pc_streamer/ht306_bridge/app.py
 ```
+
+*(See [04. Build, Flash, and JRiver Setup](./04_Build_Flash_and_JRiver_Setup.md) for complete `PATH` instructions including `arm-none-eabi-gcc` firmware builds and `test_lossless_codec`.)*
 
 ---
 

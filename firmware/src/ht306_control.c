@@ -20,9 +20,9 @@ static uint64_t g_ws2812_last_tx_us = 0ULL;
 /**
  * Pengirim sinyal 800 kHz protokol WS2812 (GRB format) via PIO1 pada GP16 RP2350-Zero.
  * 100% bebas pemblokiran interupsi & menjaga jeda reset-latch >= 300 us (30 us TX + >= 320 us LOW).
- * Dipanggil eksklusif dari Core 0.
+ * Dipanggil eksklusif dari Core 0 (RAM-resident agar zero Flash XIP stall).
  */
-static bool ws2812_write_grb(uint8_t g, uint8_t r, uint8_t b) {
+static bool __not_in_flash_func(ws2812_write_grb)(uint8_t g, uint8_t r, uint8_t b) {
     if (!g_ws2812_ready) {
         return false;
     }
@@ -72,7 +72,11 @@ void ht306_control_set_pc_mode(bool pc_mode_active) {
 #endif
 }
 
+#if defined(PICO_BUILD) || defined(PICO_RP2350) || defined(PICO_RP2040)
+void __not_in_flash_func(ht306_control_set_status_led)(HT306_StatusLed_t status) {
+#else
 void ht306_control_set_status_led(HT306_StatusLed_t status) {
+#endif
     if (g_current_led == status) {
         return;
     }
