@@ -64,32 +64,33 @@ Untuk menjamin aliran audio bebas *glitch* tanpa pernah mematikkan interupsi glo
 
 ```mermaid
 flowchart LR
-    subgraph CORE0["Core 0 (USB & Control)"]
-        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B\n+ EP 0x83 IN Feedback Queue)"]
-        REASM["ht306_usb_process_vendor_stream()\n(Bulk memcpy Reassembler)"]
-        USB_TASK --> REASM
+    subgraph CORE0["Core 0 (USB & Kontrol — SRAM copy_to_ram)"]
+        USB_IRQ["USBCTRL_IRQ (Prioritas Tertinggi 0x00)\nCFG_TUD_VENDOR_EPSIZE = 512B Multi-Packet RX"]
+        USB_TASK["ht306_usb_task() + EP 0x83 TX\nFIFO RX TinyUSB 8192B | ACK via tud_vendor_tx_cb()\nLog CDC [VU 5.1] mengalah saat tud_vendor_available > 0"]
+        REASM["ht306_usb_process_vendor_stream()\nReassembler Streaming (min_pkt_len = 14B\nreq <= free_slots * 14B)"]
+        USB_IRQ --> USB_TASK --> REASM
     end
 
-    subgraph SPSC1["Wait-Free Queue 1"]
+    subgraph SPSC1["Antrean Wait-Free 1"]
         PKT_Q["g_packet_queue[64]\ng_pkt_write_count / g_pkt_read_count\n+ __dmb()"]
     end
 
-    subgraph CORE1["Core 1 (Dedicated Unpacker in SRAM)"]
-        DEC["ht306_lossless_decode_frame_ex()\n(LUT CRC-8 256 B + Adaptive/Verbatim)"]
-        INT["ht306_i2s_write_frames_6ch()\n(4-Lane LUT 1.024 B)"]
+    subgraph CORE1["Core 1 (Unpacker Dedikasi di SRAM)"]
+        DEC["ht306_lossless_decode_frame_ex()\n(Opsi B: Mid-Side, Silent 0x7F, Fine-Shift 0..15\nPacked Verbatim 32/24/16/12/10b + CRC-8)"]
+        INT["ht306_i2s_write_frames_6ch()\n(LUT 4-Lane Nibble 1.024 B)"]
         DEC --> INT
     end
 
-    subgraph SPSC2["Wait-Free Queue 2"]
-        PIO_RB["g_pio_ring_buffer[128 Blok]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[128] + Prefill 64 + __dmb()"]
+    subgraph SPSC2["Antrean Wait-Free 2"]
+        PIO_RB["g_pio_ring_buffer[128 Blok]\nPrefill 64 Blok | Fast-Refill 16 Blok\ng_ring_block_rate[128] + __dmb()"]
     end
 
-    subgraph HW_DMA["DMA & PIO0 Hardware"]
-        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL / ASRC Lock + Soft-Ramp)"]
+    subgraph HW_DMA["Hardware DMA & PIO0"]
+        DMA_AB["Chained DMA Channel A <-> B\nht306_dma_irq_handler + Fade-In Q16 48-Frame\n+ Hysteretic PLL / Integer Clock Lock"]
         SIL["g_silence_block (Zero Fallback)"]
         PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
         DMA_AB --> PIO_SM
-        SIL -.->|"Saat Underrun"| DMA_AB
+        SIL -.->|"Saat Underrun / Idle"| DMA_AB
     end
 
     REASM --> PKT_Q --> DEC
@@ -97,11 +98,68 @@ flowchart LR
 ```
 
 1. **Bebas *Race Condition* (`Wait-Free Monotonic SPSC`):**
-   * Baik antrian paket (`Core 0` $\rightarrow$ `Core 1`) maupun *Ring Buffer* I2S (`Core 1` $\rightarrow$ `DMA_IRQ_0`) menggunakan *counter* monotonik terpisah (`write_count` hanya ditulis oleh *Producer*, `read_count` hanya ditulis oleh *Consumer*) yang dipadukan dengan instruksi *Data Memory Barrier* (`__dmb()`).
-2. **Keamanan Stack Core 1 (`Static SRAM Allocation`):**
-   * Seluruh buffer dekode (`g_core1_decoded_i2s32`) dialokasikan secara statis di SRAM global, sehingga stack `Core 1` (`2 KB`) tetap aman dari *stack overflow*.
-3. **Chained Ping-Pong DMA + *Hysteretic PLL* / *Closed-Loop Micro-ASRC* + *Zero-Silence Fallback*:**
-   * Dua kanal DMA (`g_dma_chan_a` dan `g_dma_chan_b`) saling memicu (*chain-to*) secara otomatis di tingkat hardware tanpa jeda siklus clock, dengan *pre-fill watermark* **64 blok** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`) di tengah *ring buffer* **128 blok** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`).
-   * **Mode Bit-Perfect (Hysteretic PLL Hardware):** Dengan clock sistem **`147,428571 MHz`** (`div_int = 12` @ 96 kHz, `div_int = 24` @ 48 kHz, baseline `-186 ppm`), ISR DMA menjalankan kontrol PLL *Schmitt-trigger* berhisteresis (`< 24` lambat / `> 104` cepat $\rightarrow$ kembali nominal di `64`). Langkah trim disesuaikan per rate: **`step = 2` pada 48 kHz** (`+139,55 ppm` net, simetris dengan 96 kHz) dan **`step = 1` pada 96 kHz**, menjaga aliran 48 kHz & 96 kHz Bit-Perfect tetap sinkron tanpa overflow maupun *resampler* di PC.
-   * **Mode Desktop (Closed-Loop Micro-ASRC):** RP2350 mengirim laporan tingkat antrean (*feedback packet* + CRC-8) melalui USB Vendor IN (`EP 0x83`) ke PC. Saat `g_host_asrc_active` aktif dan divider PIO berada pada integer murni (`div_frac8 == 0`), PLL hardware mengunci clock tetap dan *polyphase resampler* (`RateResampler6Ch`) di PC menyesuaikan tempo secara halus tanpa memutus aliran.
-   * **Zero-Silence Fallback:** Jika aliran USB dari PC berhenti, ISR DMA otomatis mengarahkan pembacaan ke `g_silence_block` (berisi nol) agar speaker tidak mengeluarkan bunyi *buzz/pop*. Log CDC `[VU 5.1]` melaporkan `U:` (underrun), `O:` (overrun), dan `Q:` (blok tersimpan).
+   * Baik antrean paket (`Core 0` $\rightarrow$ `Core 1`) maupun *Ring Buffer* I2S (`Core 1` $\rightarrow$ `DMA_IRQ_0`) menggunakan *counter* monotonik terpisah (`write_count` hanya ditulis oleh *Producer*, `read_count` hanya ditulis oleh *Consumer*) yang dipadukan dengan instruksi *Data Memory Barrier* (`__dmb()`).
+   * Seluruh biner firmware dikompilasi dengan `pico_set_binary_type(..., copy_to_ram)` sehingga eksekusi dekompresi dan handler interupsi bebas sepenuhnya dari jeda *cache-miss* memori Flash QSPI (XIP).
+2. **Keamanan Stack & Prioritas Layanan USB Tertinggi:**
+   * Seluruh buffer dekode (`g_core1_decoded_i2s32`) dialokasikan secara statis di SRAM global, menjaga keamanan stack `Core 1` (`2 KB`) dari *stack overflow*.
+   * `USBCTRL_IRQ` dijalankan pada prioritas **`PICO_HIGHEST_IRQ_PRIORITY`** berpasangan dengan **`CFG_TUD_VENDOR_EPSIZE = 512U`** (buffer transfer internal multi-paket di `USBCTRL_IRQ` sementara deskriptor kawat tetap `wMaxPacketSize = 64 B` standar USB 1.1).
+   * Fungsi `ht306_usb_process_vendor_stream()` membatasi pembacaan streaming berdasarkan `(free_slots * 14U)` (`min_pkt_len = 14U`), sementara cetak log `[VU 5.1]` via CDC Serial otomatis mengalah ketika `tud_vendor_available() > 0U`.
+3. **Chained Ping-Pong DMA + Fast-Refill (`16`) + Q16 Wakeup Fade-In + Strategi Clock Ganda:**
+   * Dua kanal DMA (`g_dma_chan_a` dan `g_dma_chan_b`) saling memicu (*chain-to*) secara otomatis di tingkat hardware pada *ring buffer* **128 blok** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`), dengan ambang **prefill awal 64 blok** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`).
+   * **Fast-Refill (`HT306_UNDERRUN_REFILL_BLOCKS = 16U`):** Saat memulihkan diri dari kondisi kehabisan buffer (`g_underrun_recovery`), DMA segera kembali berputar setelah terisi `16 blok` (`8 ms @ 96 kHz`) tanpa harus menunggu seluruh 64 blok penuh.
+   * **Filter Ramp-Up Halus Q16 (`ht306_i2s_build_fade_in_block`):** Saat berpindah dari diam atau underrun (`g_need_fade_in`), blok pertama berisi 48 frame dikalikan ramp linear `i / 48` dalam format `Q16` agar speaker tidak menghasilkan bunyi letupan (*step transient*).
+   * **Mode Bit-Perfect (Hysteretic PLL Hardware):** Berjalan dari clock sistem **`147,428571 MHz`** (`1032 MHz / 7 / 1`, `div_int = 12` @ 96 kHz, `24` @ 48 kHz), ISR DMA menjalankan kontrol PLL *Schmitt-trigger* berhisteresis (`< 24` lambat / `> 104` cepat $\rightarrow$ kembali nominal di `64`, `step = 2` @ 48 kHz / `step = 1` @ 96 kHz).
+   * **Mode Desktop / Direct Studio (Closed-Loop Micro-ASRC & Integer Clock Lock):** RP2350 mengirim laporan tingkat antrean (*feedback packet* + CRC-8) melalui `EP 0x83` IN (didukung `tud_vendor_tx_cb()`). Saat `g_host_asrc_active` aktif dan divider PIO berada pada integer murni (`div_frac8 == 0`), PLL hardware mengunci divider secara tetap (`HT306_FB_FLAG_INT_CLK_LOCKED`) sedangkan *polyphase resampler* (`RateResampler6Ch`) di PC menyesuaikan tempo secara kontinu.
+   * **Zero-Silence Fallback:** Ketika aliran audio berhenti atau buffer kosong, ISR DMA mengalihkan pointer ke `g_silence_block` (seluruh sampel nol) dan `ht306_i2s_mute_and_stop()` membungkam jalur sebelum reset BOOTSEL.
+
+---
+
+## 3.4. Alur Filter & Pengaman Sinkronisasi Hardware (`RP2350-Zero`)
+
+Untuk mencegah *glitch*, bunyi letupan transien, maupun pergeseran frekuensi clock di tingkat mikrokontroler, paket yang masuk melewati empat tahapan filter pengaman deterministik sebelum keluar ke `IC602 (Pulsus PS9850)`:
+
+```mermaid
+flowchart TD
+    USB_RX["Aliran WinUSB Bulk Masuk (EP 0x03 OUT)\nPaket USB 1.1 64B -> Buffer IRQ 512B -> FIFO 8192B"]
+    PARS{"Sync Word == 0xA55A\n& CRC-8 (poly 0x07) Valid?"}
+    DROP["Buang Byte Rusak / Catat Err\nPertahankan Penyelarasan Sync"]
+    Q1["Dorong ke Antrean Core 0 -> Core 1\ng_packet_queue[64] via __sev()"]
+
+    C1_DEC["Dekoder SRAM Statis Core 1 (< 0,03 ms)\nRekonstruksi Mid-Side + Rice Unpack -> Interleave 4-Lane"]
+    RB_CHK{"Status Putar & Isi Ring Buffer\n(g_pio_ring_buffer[128])"}
+
+    PREFILL["Mulai Awal IDLE:\nTunggu Isi >= 64 Blok Terkumpul\nKeluarkan g_silence_block Sementara"]
+    FAST_RE["Pemulihan Underrun:\nFast-Refill >= 16 Blok (8 ms @ 96k)\nLanjutkan Pemutaran Lebih Cepat"]
+    ZERO_FB["Ring Kosong / Jeda Host:\nAlihkan Pointer DMA -> g_silence_block\nAktifkan Tanda g_need_fade_in = true"]
+
+    FADE{"g_need_fade_in Aktif?\n(Blok Pertama Pasca-Diam/Underrun)"}
+    RAMP["Filter Fade-In Linear Q16 (48 Sampel)\nKalikan Amplitudo x (i / 48) via Ramp Block"]
+
+    CLK{"Mode Kontrol Clock?\nInteger Boundary & g_host_asrc_active"}
+    INT_CLK["Integer Clock Lock Tetap:\ndiv_int = 12 (96k) / 24 (48k), frac8 = 0\nLapor Level Q lewat EP 0x83 ke ASRC PC"]
+    HYST_PLL["Schmitt-Trigger Hysteretic PLL:\n< 24 Lambat | > 104 Cepat | Reset @ 64\nstep = 2 (48k) / 1 (96k)"]
+
+    PIO_OUT["PIO0_SM0 Falling-Edge BCK\nGP2 (LRCK), GP3 (BCK), GP4..GP6 (ADATA0..2)"]
+
+    USB_RX --> PARS
+    PARS -->|"Tidak"| DROP --> USB_RX
+    PARS -->|"Ya"| Q1 --> C1_DEC --> RB_CHK
+
+    RB_CHK -->|"Start Awal & Q < 64"| PREFILL --> ZERO_FB
+    RB_CHK -->|"Pemulihan & Q < 16"| FAST_RE --> ZERO_FB
+    RB_CHK -->|"Kosong (Q == 0)"| ZERO_FB --> CLK
+    RB_CHK -->|"Siap (Q >= Target)"| FADE
+
+    FADE -->|"Ya"| RAMP --> CLK
+    FADE -->|"Tidak (Kontinu)"| CLK
+
+    CLK -->|"ASRC PC Aktif"| INT_CLK --> PIO_OUT
+    CLK -->|"Bit-Perfect Direct"| HYST_PLL --> PIO_OUT
+```
+
+### Penjelasan Filter Pengaman Hardware Per Bagian
+1. **Filter Framing Sync-Word & `CRC-8` (`USB Reassembler`):** Memindai aliran 64-byte USB untuk mendeteksi kepala paket `0xA55A` dan menghitung checksum `CRC-8` atas header `[2..12]` serta seluruh isi data. Paket cacat langsung dibuang tanpa memicu bunyi bising digital di DAC/PWM.
+2. **Penjaga Prefill Awal (`64`) vs Pemulihan Cepat (`16`):** Saat aliran audio pertama kali dimulai, DMA memutar angka nol sembari menunggu 64 blok (`32 ms @ 96 kHz`) terkumpul agar tersedia cadangan anti-jitter setengah penuh. Jika di tengah jalan sempat terjadi underrun sesaat, sistem hanya perlu menabung `16 blok` (`8 ms @ 96 kHz`) sebelum langsung berbunyi lagi agar jeda hening seminimal mungkin.
+3. **Filter Pelembut Bangun `Q16` (`48` Sampel):** Setiap kali aliran bangkit dari hening atau underrun, `ht306_i2s_build_fade_in_block()` menaikkan amplitudo 48 sampel perdana secara linear dari `0%` menuju `100%` sehingga transisi tegangan instan tidak terdengar sebagai bunyi klik/pop pada speaker.
+4. **Filter Penyelaras Clock Ganda (`Hysteretic PLL` vs `Integer Clock Lock`):** Mengatasi selisih alami antara clock USB PC dan kristal internal RP2350 (`147,428571 MHz`). Di mode **Bit-Perfect**, mikrokontroler menyesuaikan divider PIO secara bertingkat dengan zona aman histeresis (`< 24` atau `> 104` menuju `64`). Saat **Micro-ASRC** PC aktif (`EP 0x83`), RP2350 mengunci divider PIO pada bilangan bulat persis (`div_frac8 = 0`) agar keluaran clock I2S bersih tanpa modulasi fraksional, sementara sisi PC yang menginterpolasi tempo mengikuti laporan antrean.
+5. **Pengaman Hening Nol (`Zero-Silence Fallback`):** Ketika tidak ada paket masuk, I2S tetap mengirim detak `BCK`/`LRCK` dengan data `0x00000000` supaya `IC602 (Pulsus PS9850)` tidak kehilangan sinkronisasi clock maupun mengaktifkan relai mute berulang-ulang.

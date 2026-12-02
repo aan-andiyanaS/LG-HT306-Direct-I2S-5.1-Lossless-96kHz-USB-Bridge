@@ -14,9 +14,9 @@ The native USB hardware on the `RP2350` / `RP2040` family is compliant with **US
 * **`48 kHz / 24-bit 5.1` (Raw):** `48,000 × 6 × 3 Bytes = 864 KB/s` *(Fits comfortably inside USB 1.1 bandwidth)*.
 * **`96 kHz / 24-bit 5.1` (Raw):** `96,000 × 6 × 3 Bytes = 1,728 KB/s` *(Exceeds USB 1.1 bandwidth by 72%)*.
 
-Using our **Adaptive Linear Predictor (`Order-4 / 1 / 2 / 0`) + Wasted-Bits Removal + Escaped Golomb-Rice Codec**, the uncompressed `1,728.0 KB/s` stream is reduced to an average of **`716.1 KB/s` (`41.4%`)** with **100% mathematical bit-exactness (`0 bit error`)** and an ultra-fast unpacking execution time of `< 0.03 ms` on Cortex-M33 `Core 1`. The exact same lossless codec pipeline handles both **48 kHz** and **96 kHz** streams (distinguished by the header rate flag).
+Using our **Opsi B Adaptive Lossless Pipeline** (**Adaptive Linear Predictor `Order-4 / 1 / 2 / 0` + Pairwise Mid-Side Stereo + Silent-Channel Skip + 1-Bit Fine-Shift / Wasted-Bits + Escaped Golomb-Rice + Packed Verbatim Fallback**), the uncompressed `1,728.0 KB/s` stream is reduced to ~`716.1 KB/s` (`41.4%`) on average while maintaining **100% mathematical bit-exactness (`0 bit error`)** whenever bandwidth fits, and unpacking in `< 0.03 ms` on Cortex-M33 `Core 1`. The exact same codec handles both **48 kHz** and **96 kHz** streams (distinguished by header flags).
 
-For sustained stability across host *USB 2.0 Transaction Translators* (TT), the PC streamer enforces a **Unified Safe USB 1.1 TT Bandwidth Guard** (`<= 680 KiB/s`: `<= 348 B/pkt @ 96 kHz`, `<= 696 B/pkt @ 48 kHz`): while compressed packets remain within the ceiling, audio streams at **full 24-bit (*bit-exact*)**. When extreme full-scale transients exceed the ceiling, the encoder temporarily steps down resolution in 2-bit increments (`shift_code 1..7`, e.g., `22-bit` or `20-bit`) with **TPDF dither** (MSB Xorshift32) and a **~60 ms hysteresis** (`120 blocks @ 96 kHz` / `60 blocks @ 48 kHz`) before probing back up to **full 24-bit**.
+Because USB 1.1 Full-Speed has a real physical ceiling near `1,000 KB/s` (including USB Host Controller / Transaction Translator overhead), sending oversized bursts continuously would overflow the host transfer queue or starve the microcontroller buffer. Instead of truncating audio unconditionally, the PC host combines Opsi B lossless compression with a **Hybrid Adaptive USB Budget Controller (`VBV Leaky-Bucket` + `Slow EWMA` + `BBA Queue Feedback` + `QPC Driver TX Stall Sensor`)** that holds `<= 960 KB/s` (`24-bit` bit-exact whenever headroom allows, stepping down gracefully in 1-bit increments to a `16-bit` floor only during sustained worst-case saturation, with a bypassable **Mode Experiment** for controlled `1..24 bit` testing).
 
 ---
 
@@ -41,7 +41,43 @@ $$\hat{x}_c[n] = 4x_c[n-1] - 6x_c[n-2] + 4x_c[n-3] - x_c[n-4]$$
 * `pred_code = 2` (**Order-2**): $\hat{x}_c[n] = 2x_c[n-1] - x_c[n-2]$ ($x_c[0]$ at $n=1$)
 * `pred_code = 3` (**Order-0**): $\hat{x}_c[n] = 0$ (optimal for dense high-frequency transients)
 
-When all 24-bit samples in a subframe share 8 zero LSBs (*16-in-24* sources), the encoder automatically enables **`shift_code = 4`** (`shift_bits = 8`, 100% bit-exact), and uses compact 2-byte verbatim fallback (`<= 590 B`) when needed.
+When all 24-bit samples in a subframe share 8 zero LSBs (*16-in-24* sources), or when ABR requests a dynamic right-shift, the codec applies **`shift_bits` (`0..15`)** encoded cleanly across two fields: coarse shift (`shift_code * 2` in `flags[7:5]`) plus a `+1` fine-shift bit in `rice_k[0]` Bit `7` (`HT306_RICE_FINE_SHIFT_BIT = 0x80`). Additionally, three Opsi B lossless reductions compress multichannel audio before fallback:
+* **Silent-Channel Skip (`0x7F`):** Any channel whose 48 samples are all zero sets `rice_k[ch] & 0x7F == 0x7F` (`HT306_RICE_SILENT_CH`), transmitting **0 anchor bytes and 0 bitstream bits** for that channel (essential for `2.0` stereo or quiet `Center/LFE/Surround` stems).
+* **Lossless Pairwise Mid-Side Stereo (`FR = FR - FL`, `SR = SR - SL`):** For front (`0/1`) and surround (`4/5`) pairs, the encoder evaluates standard L/R vs modulo-24-bit `Side = R - L` encoding and sets `rice_k[1]` Bit `7` (`HT306_RICE_SIDE_FRONT_BIT`) or `rice_k[5]` Bit `7` (`HT306_RICE_SIDE_SURR_BIT`) whenever correlation saves bits—reversible bit-for-bit via `R = L + Side` (`sext24`).
+* **Packed Verbatim Anti-Overflow Fallback:** When entropy-coded residuals exceed raw sample storage, the encoder switches cleanly to uncompressed verbatim framing (`HT306_FLAG_VERBATIM_RAW`) sized to active precision: **32-bit (`1,166 B`)**, **24-bit (`878 B`)**, **16-bit (`590 B`, `shift_bits 8..11`)**, **12-bit packed (`446 B`, 2 samples per 3 bytes, `shift_bits 12..13`)**, or **10-bit packed (`374 B`, 4 samples per 5 bytes, `shift_bits 14..15`)** at 48 frames.
+
+```mermaid
+flowchart TD
+    IN["Input Block: 48 Frames x 6 Channels\n(Signed 24-bit or 32-bit PCM + shift_bits 0..15)"]
+    SHIFT["Optional Right-Shift & Wasted-Bits\nEncode coarse flags[7:5] + fine rice_k[0] Bit 7"]
+    SIL{"Channel Entirely Zero?\n(all 48 samples == 0)"}
+    MARK_SIL["Set rice_k[ch] = 0x7F\nSend 0 Anchor Bytes & 0 Rice Bits"]
+    MS_EVAL{"Correlated Stereo Pair?\n(FL/FR or SL/SR)\nSide = (R - L) mod 24-bit"}
+    MS_ON["Enable Side Mode:\nSet rice_k[1] or rice_k[5] Bit 7 = 1"]
+    MS_OFF["Keep Standard L / R Independent"]
+    PRED["Run 4 Linear Predictors per Channel\n(Order-4, Order-1, Order-2, Order-0)"]
+    CLZ["ZigZag Map Signed Error -> Unsigned z\nSelect Optimal Rice k via Single-Cycle CLZ"]
+    CMP{"Compressed Size < Verbatim Size?"}
+    RICE["Write 14B Header + Anchor 0 (3B/ch)\n+ Escaped Golomb-Rice Bitstream"]
+    VERB["Set HT306_FLAG_VERBATIM_RAW\nPack Raw PCM: 32b / 24b / 16b / 12b / 10b"]
+    CRC["Compute CRC-8 (poly 0x07)\nover Header[2..12] + Payload -> Offset 13"]
+
+    IN --> SHIFT --> SIL
+    SIL -->|"Yes"| MARK_SIL --> CRC
+    SIL -->|"No"| MS_EVAL
+    MS_EVAL -->|"Smaller bit-cost"| MS_ON --> PRED
+    MS_EVAL -->|"No gain"| MS_OFF --> PRED
+    PRED --> CLZ --> CMP
+    CMP -->|"Yes"| RICE --> CRC
+    CMP -->|"No"| VERB --> CRC
+```
+
+### Stage-by-Stage Codec Pipeline Breakdown:
+1. **Input & 1-Bit Shift Selection:** Receives a `48-sample` (`0.5 ms` @ 96 kHz) 6-channel block. If lossless `16-in-24` zero LSBs are present or ABR requests bit-depth reduction, symmetric rounding shift (`0..15`) is applied before prediction.
+2. **Per-Channel Zero Detection (`0x7F`):** Any inactive channel (for instance `C/LFE/SL/SR` during stereo playback) is flagged `0x7F` and consumes zero payload bits while preserving its header control bit (`bit 7`).
+3. **Pairwise Mid-Side Transform:** Evaluates left/right correlation independently for Front (`FL/FR`) and Surround (`SL/SR`). When center-panned dialogue or mono ambiance dominates a pair, encoding difference `R - L` yields near-zero residuals with exact integer reversibility on RP2350 `Core 1`.
+4. **Adaptive Predictor Competition & CLZ Rice:** Tests all 4 predictors (`Order-4`, `Order-1`, `Order-2`, `Order-0`) per active channel and picks whichever produces the smallest packed unary + `k`-bit remainder bitstream.
+5. **Packed Verbatim Guarantee & CRC-8 Integrity:** If random noise resists compression, verbatim packing guarantees a strict packet cap (`<= 878 B` at 24-bit, `<= 590 B` at 16-bit, `<= 446 B` at 12-bit), sealed with a `CRC-8` checksum over bytes `2..12` plus payload.
 
 The residual difference is evaluated using 24-bit signed 2's complement arithmetic:
 
@@ -69,7 +105,58 @@ $$e_c[n] = \mathrm{sext}_{24}\left(x_c[n] - \hat{x}_c[n]\right)$$
 
 ---
 
-## 2.5. Packet Structure (`HT306_LosslessHeader_t` — 14-Byte Header)
+## 2.5. Lossless Safety Filter Pipeline (`AdaptiveUsbBudgetController` Hybrid ABR & Experiment Mode)
+
+Streaming `96 kHz / 24-bit 5.1` audio over `12 Mbps` USB 1.1 Full-Speed requires continuous real-time protection against host bandwidth saturation and USB scheduling stalls. Instead of applying aggressive hard limits or permanent bit reduction, the PC companion runs a deterministic decision pipeline per `0.5 ms` subframe:
+
+```mermaid
+flowchart TD
+    BLK["Quantized Input Block: 48 Frames x 6 Channels\n(Signed 24-bit from PC Audio Engine)"]
+    EXP{"experiment_mode == ON?"}
+    EXP_Q["Manual Bit-Depth Override (1..24 bit)\nQuantizePcm24Block + Optional TPDF Dither\nBypass Hybrid ABR Completely"]
+
+    ABR_Q["Quantize to Current ABR Depth (24..16 bit)\nshift = active_shift_bits (0..8)\nApply NextTpdfDither if shift > 0"]
+    ENCODE["Compress Subframe via Opsi B Codec\nMeasure Actual Wire Packet Length (Bytes)"]
+
+    SENS["Collect 4 Live Link Telemetry Signals:\n1. VBV Debt: wire_debt_bytes vs 960 KB/s drain\n2. EWMA Rate: smoothed KB/s vs 1,040 KB/s\n3. RP2350 BBA: usb_queued_blocks vs [12, 24, 42]/128\n4. QPC Stall: WinUSB Wait Debt >= 10 ms / 16 ms"]
+
+    EMERG{"Emergency Risk?\nQueue < 12 blocks & rate >= 650 KB/s\n(Outside 250 ms resume grace)"}
+    FAST{"VBV Severe / Fast Overload?\ndebt >= 16,384 B (2-bit step)\nor debt >= 8,192 B (1-bit step)\nor Q < 24 & rate >= 700 KB/s"}
+    SLOW{"Sustained Over-Budget?\nEWMA > 1,040 KB/s for > 60 ms\nor QPC WinUSB TX Stall >= 10 ms"}
+    STEP_DN["Step Down Shift (+1 or +2 bit)\nClamped at kMaxAutoShiftBits = 8\n(Minimum Quality Floor = 16-bit)"]
+
+    UP_CHK{"Headroom & Recovery Hold?\nrate <= 950 KB/s (<= 915 KB/s if recent stall)\n& Queue >= 42/128 (or disconnected)\n& Hold Stable >= 1,500 ms?"}
+    STEP_UP["Step Up Shift (-1 bit)\nProbe Higher Precision back to 24-bit (shift = 0)"]
+    HOLD["Hold Current Shift\nEmit Packet to 8-Slot Async WinUSB"]
+
+    BLK --> EXP
+    EXP -->|"Yes"| EXP_Q --> ENCODE
+    EXP -->|"No"| ABR_Q --> ENCODE --> SENS --> EMERG
+    EMERG -->|"Yes"| STEP_DN --> HOLD
+    EMERG -->|"No"| FAST
+    FAST -->|"Yes"| STEP_DN
+    FAST -->|"No"| SLOW
+    SLOW -->|"Yes"| STEP_DN
+    SLOW -->|"No"| UP_CHK
+    UP_CHK -->|"Yes"| STEP_UP --> HOLD
+    UP_CHK -->|"No"| HOLD
+```
+
+### Detailed Explanation of Each Filter Stage (Technical & Accessible)
+
+| Component / Stage | Operating Principle (Plain Technical Explanation) | Exact Thresholds & Constraints |
+| :--- | :--- | :--- |
+| **1. Experiment Mode Override (`experiment_mode`)** | Manual override switch in the UI for controlled listening tests or bandwidth experiments across all profiles (including Direct Studio). When enabled, automatic ABR decisions are bypassed so engineers can isolate exact codec behavior at any depth from `1-bit` to `24-bit`, with or without TPDF dither. | Depth range `1..24 bit`; `shift_bits` clamped `[0..15]`; optional Xorshift32 TPDF dither (`NextTpdfDither`). |
+| **2. VBV Leaky-Bucket Debt Tracker (`wire_debt_bytes`)** | Models physical USB bus transmission capacity like an accounting ledger of queued bytes. Every transmitted packet adds `packet_len` to the debt counter, while elapsed audio time drains bytes at the constant sustainable USB target rate (`960 KB/s`). Sudden musical transients only accumulate debt briefly; sustained noise causes debt to cross trigger limits. | Drain rate **`960.0 KB/s`**; 1-bit fast step-down at **`8,192 B`** (`~8 ms` backlog); 2-bit severe step-down at **`16,384 B`** (`~16 ms` backlog); debt cap **`49,152 B`**; cooldown **`80/40` blocks (`~40 ms`)**. |
+| **3. Slow EWMA Bitrate Filter (`kStepDownCeilingKbs`)** | Exponentially weighted moving average of wire throughput over time. Prevents brief single-frame spikes from triggering resolution drops unless average throughput remains continuously above USB 1.1 safe capacity for over `60 ms`. | Overload ceiling **`1,040.0 KB/s`** sustained for **`120/60` blocks (`~60 ms`)**; overload cooldown **`240/120` blocks (`~120 ms`)**; guarded by minimum bitrate checks (`700 KB/s` normal / `650 KB/s` emergency) so quiet silence never triggers drops. |
+| **4. RP2350 BBA Ring-Buffer Feedback (`EP 0x83`)** | Reads real hardware fill level (`usb_queued_blocks` out of `128` total blocks in RP2350 SRAM) reported back by the microcontroller every `20 ms`. Reacts directly if USB packet arrival lags behind I2S playback consumption. | Warning threshold **`Q < 24`** (`< 12 ms` @ 96k); Emergency threshold **`Q < 12`** (`< 6 ms` @ 96k); Healthy threshold required to climb back up: **`Q >= 42`**. Excluded during the initial **`250 ms` `in_resume_grace`** window after wake/start. |
+| **5. QPC WinUSB `OVERLAPPED` TX Stall Sensor** | Measures high-resolution Windows `QueryPerformanceCounter` waiting intervals when all `8` asynchronous WinUSB bulk slots are busy. Detects OS USB scheduler congestion (`xHCI` / Transaction Translator stalls) before the microcontroller ring buffer actually empties. | Accumulates stall wait debt (`m_tx_wait_debt_us`) when wait occurs: trigger threshold **`>= 10 ms` cumulative** or **`>= 16 ms` single wait**; decays **`-3 ms`** per clean transfer; enforces **`600 ms`** hold delay + stricter **`915.0 KB/s`** step-up ceiling after any stall event. |
+| **6. 1-Bit Fine Quantizer + TPDF Dither & 16-Bit Floor** | When any guard activates, resolution trims downward smoothly in **`1-bit` steps** (with triangular probability density function dither so rounding error turns into low-level broadband noise rather than harmonic distortion). Automatic reduction strictly stops at **`16-bit`** (`kMaxAutoShiftBits = 8`), guaranteeing CD-grade dynamic range floor under worst-case stress. | Automatic shift range **`0..8 bits`** (**`24-bit` down to `16-bit`** floor); exact 1-bit encoding via `flags[7:5]` + `rice_k[0]` Bit `7`. |
+| **7. Predictive Step-Up Probe (`1,500 ms` Hold)** | Once transients subside, ABR does not immediately jump back to `24-bit` (which would cause oscillation). It holds steady until wire rate falls below `950 KB/s` (`915 KB/s` after recent stall) and RP2350 buffer fill is healthy (`>= 42/128`) for **`1,500 ms`** (`3,000` @ 96k / `1,500` @ 48k blocks), then steps up `1-bit` at a time until **100% 24-bit bit-exact** is restored. | Step-up ceiling **`950.0 KB/s`** (idle/`600ms` post-stall: **`915.0 KB/s`**); stability hold **`3,000` / `1,500` blocks (`~1,500 ms`)**. |
+
+---
+
+## 2.6. Packet Structure (`HT306_LosslessHeader_t` — 14-Byte Header)
 
 ```text
  0                   1                   2                   3
@@ -94,9 +181,9 @@ $$e_c[n] = \mathrm{sext}_{24}\left(x_c[n] - \hat{x}_c[n]\right)$$
 | **`0..1`** | `sync_word` | `uint16_t` | Synchronization preamble (`0xA55A`, Little-Endian: `0x5A, 0xA5`). |
 | **`2..3`** | `packet_len` | `uint16_t` | Total packet length in bytes (`header + payload`) for 64-byte USB Bulk stream reassembly. |
 | **`4`** | `sequence` | `uint8_t` | Packet sequence index (`0..255`) for drop detection. |
-| **`5`** | `flags` | `uint8_t` | Bit `0`: `HT306_FLAG_RATE_96KHZ` (`1` = `96 kHz`, `0` = `48 kHz`), Bit `1`: `HT306_FLAG_BITDEPTH_24` (default `24-bit` PC transport, max `812 B` / verbatim `878 B`), Bit `2`: `HT306_FLAG_CHANNELS_8` (rejected by decoder), Bit `3`: `HT306_FLAG_BITDEPTH_32`, Bit `4`: `HT306_FLAG_VERBATIM_RAW` (3B/2B raw fallback), Bit `5..7`: `HT306_FLAG_SHIFT_MASK` (`shift_bits = shift_code × 2`, 16-in-24 wasted-bits / dynamic shift). |
+| **`5`** | `flags` | `uint8_t` | Bit `0`: `HT306_FLAG_RATE_96KHZ` (`1` = `96 kHz`, `0` = `48 kHz`), Bit `1`: `HT306_FLAG_BITDEPTH_24` (default `24-bit` PC transport, verbatim `878 B`), Bit `2`: `HT306_FLAG_CHANNELS_8` (rejected by decoder), Bit `3`: `HT306_FLAG_BITDEPTH_32` (`1,166 B` max), Bit `4`: `HT306_FLAG_VERBATIM_RAW` (`32b`/`24b`/`16b`/`12b`/`10b` raw fallback), Bit `5..7`: `HT306_FLAG_SHIFT_MASK` (`shift_code * 2` coarse right-shift). |
 | **`6`** | `num_frames` | `uint8_t` | Number of time frames per channel in the packet (default: `48`). |
-| **`7..12`** | `rice_k[6]` | `uint8_t[6]` | Bits `0..4`: Golomb-Rice $k \in \lbrace 0, \dots, 22 \rbrace$ (`30` for 32-bit); Bits `5..6`: `pred_code` (`0`=O4, `1`=O1, `2`=O2, `3`=O0); Bit `7`: must be `0`. |
+| **`7..12`** | `rice_k[6]` | `uint8_t[6]` | Bits `0..4`: Golomb-Rice $k \in \lbrace 0, \dots, 22 \rbrace$ (`30` for 32-bit); Bits `5..6`: `pred_code` (`0`=O4, `1`=O1, `2`=O2, `3`=O0); **Bits `[6:0] == 0x7F`**: silent channel skip (`0` bits payload); **Bit `7` control flags**: `rice_k[0]` = `+1` fine-shift (`0..15` combined), `rice_k[1]` = Front Mid-Side (`FR = FR - FL`), `rice_k[5]` = Surround Mid-Side (`SR = SR - SL`), `rice_k[2,3,4]` = `0`. |
 | **`13`** | `payload_crc8` | `uint8_t` | `CRC-8` checksum (polynomial `0x07`, `256 B` LUT) calculated across **Header `[2..12]` + all `payload` bytes**. |
 | **`14..31`** | `anchor[6]` | `18 Bytes` | Uncompressed initial sample (`Frame 0`) in 24-bit signed PCM for all 6 channels. |
 | **`32..N`** | `bitstream` | Variable | Compressed Golomb-Rice residual stream for `Frames 1..47`. |

@@ -33,29 +33,29 @@ flowchart TD
         APP --> VOL --> VDEV
     end
 
-    subgraph BRIDGE["Aplikasi HT306 PC Audio Bridge (User Space)"]
-        CAP["Klien WASAPI Real-Time Capture\n(Event-Driven, 48k/96k PCM, Micro-ASRC & Lip-Sync 0..200 ms)"]
-        ENC["Encoder Real-Time Adaptive Delta-Rice\n(Order 0/1/2/4 + Wasted-Bits + TPDF Guard, 48 Sampel, CRC-8)"]
-        USB_TX["Transmitter WinUSB Async Bulk (4-Slot Overlapped)\n(Batch: 10 Subframe / 4096 B, EP 0x03 OUT + EP 0x83 IN Feedback)"]
-        MON["Klien Diagnostik Serial & Detak Jantung\n(Membaca COM4 CDC ACM, Watermark Buffer & Stats)"]
-        UI["Antarmuka WebView2 / System Tray + config.json\n(Sample Rate, Throughput, Volume, Delay, Kesehatan Buffer)"]
+    subgraph BRIDGE["Aplikasi HT306 PC Audio Bridge (Native C++17 User Space — pc_stream_app)"]
+        CAP["Penangkap WASAPI Real-Time + Rantai Filter DSP\n(48k/96k Sinc+ASRC, StudioSurroundShaper, Limiter,\nTime-Alignment 0..25ms, Lip-Sync 0..200ms, Topology)"]
+        ENC["Encoder Lossless Opsi B & Hybrid ABR\n(Mid-Side, Skip 0x7F, Fine-Shift 1-bit, Verbatim 32..10b\nVBV 960 KB/s + EWMA + BBA + QPC | Mode Experiment)"]
+        USB_TX["Transmitter WinUSB Async Bulk (8-Slot OVERLAPPED)\n(Batch <= 6 Subframe / 3.584 B, EP 0x03 OUT + EP 0x83 IN)"]
+        MON["Klien Diagnostik Serial & Umpan Balik\n(Port CDC ACM + Sensor Stall QPC & Telemetri Ring)"]
+        UI["Konsol Swiss Hallmark WebView2 (6 Tab + Stage 3D)\n(%APPDATA%\\HT306Bridge\\config.json + System Tray)"]
 
         VDEV -->|"Audio Stream"| CAP
-        CAP -->|"Frame PCM Mentah"| ENC
+        CAP -->|"Frame PCM 24-bit"| ENC
         ENC -->|"Paket Lossless (0xA55A)"| USB_TX
-        MON <-->|"Diagnostik"| UI
+        MON <-->|"Telemetri & Kontrol"| UI
     end
 
-    subgraph RP2350["Hardware USB Bridge Waveshare RP2350-Zero"]
-        EP["WinUSB Bulk EP 0x03 OUT / 0x83 IN + CDC ACM"]
-        C0["Core 0: Tugas USB, Feedback Queue & Reassembler 64-Byte"]
-        C1["Core 1: Lossless Unpacker (< 0.03 ms di SRAM)"]
-        DMA["DMA Controller Chained Ping-Pong Ring Buffer (128 Blok)"]
-        PIO["Mesin PIO0 4-Lane I2S Sinkron (48 / 96 kHz)"]
+    subgraph RP2350["Hardware USB Bridge Waveshare RP2350-Zero (SRAM copy_to_ram)"]
+        EP["WinUSB Bulk EP 0x03 OUT / EP 0x83 IN + CDC ACM"]
+        C0["Core 0: USBCTRL_IRQ (Buf RX 512B), Reassembler 14B & ACK EP 0x83"]
+        C1["Core 1: Dekoder Lossless Opsi B (< 0,03 ms di SRAM)"]
+        DMA["DMA Controller Ping-Pong (128 Blok, Fast-Refill 16, Fade-In Q16)"]
+        PIO["Mesin PIO0 4-Lane I2S (147,43 MHz Exact Integer Clock Lock)"]
 
         USB_TX -->|"Kabel USB (WinUSB)"| EP
         EP --> C0 --> C1 --> DMA --> PIO
-        C0 -.->|"Detak Jantung & Stats"| MON
+        C0 -.->|"Umpan Balik Antrean & Stats"| MON
     end
 
     subgraph HT306["Hardware Mainboard LG HT306"]
@@ -79,27 +79,22 @@ flowchart TD
 * **Karakteristik Latensi:** Menggunakan penanganan *event-driven* dengan durasi buffer antara `3 ms` hingga `10 ms`.
 * **Format yang Diterima:** Menerima 48.000 Hz dan 96.000 Hz, 16-bit, 24-bit, serta 32-bit float PCM; dinormalisasi secara otomatis menjadi 24-bit signed integer untuk encoder.
 
-### FR-02: Deteksi Otomatis Perangkat & Transport WinUSB Bulk
+### FR-02: Deteksi Otomatis Perangkat & Transport WinUSB Async 8-Slot
 * **Identitas Hardware Target:** `VID: 0x2E8A`, `PID: 0x4306`.
-* **Antarmuka USB:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, batch hingga 10 subframe / 4096 B) dan Endpoint `0x83` IN (USB Feedback untuk *closed-loop Micro-ASRC* pada Desktop Mode).
-* **Siklus Hidup Koneksi:**
-  - Mendeteksi secara otomatis saat kabel USB RP2350 dipasang atau dicabut.
-  - Membuka kembali pipa USB secara otomatis tanpa crash jika kabel sempat terputus.
-  - Menggunakan I/O asinkron non-blocking dengan buffer sirkular dan *drain guard* aman.
+* **Antarmuka USB:** Interface 2 (Vendor Class), Endpoint `0x03` OUT (Audio Bulk Transfer, **`8` slot asinkron `OVERLAPPED`**, batch hingga **`6 subframe / 3.584 B`**) dan Endpoint `0x83` IN (Umpan balik USB untuk *Micro-ASRC*, status *Integer Clock Lock*, dan kendali antrean BBA).
+* **Siklus Hidup Koneksi & Stall:**
+  - Mendeteksi pemasangan, pencabutan kabel USB, serta transisi Sleep/Wake Windows (`HandleSystemResume()` membatalkan & menguras antrean `OVERLAPPED` dengan aman).
+  - Mengukur utang jeda penjadwalan driver host memakai `QueryPerformanceCounter` (`>= 10 ms` akumulatif / `>= 16 ms` tunggu tunggal, peluruhan `-3 ms`).
 
-### FR-03: Kompresi Lossless Delta-Rice Real-Time
+### FR-03: Kompresi Lossless Opsi B & Kontrol Anggaran Hibrida (`AdaptiveUsbBudgetController`)
 * **Ukuran Frame:** 48 sampel per channel per sub-frame (`0,5 ms` pada 96 kHz, `1,0 ms` pada 48 kHz).
-* **Format Paket (`HT306_LosslessHeader_t` — 14 Byte):**
-  ```
-  [Sync Word: 0xA55A (2B)] [Packet Len (2B)] [Seq (1B)] [Flags (1B)] [NumFrames (1B)]
-  [Rice K: 6B] [Payload CRC-8: 1B] [Anchor Samples: 18B] [Bitstream Residuals: ~300-450B]
-  ```
-* **Jaminan Bandwidth (`<= 680 KiB/s`):** Batas aman USB 1.1 TT dipatok pada `<= 348 B/paket @ 96 kHz` dan `<= 696 B/paket @ 48 kHz`. Selama memenuhi plafon, stream dikirim **24-bit penuh (*bit-exact*)**; pada puncak padat yang melewati plafon, encoder melakukan *step-down* bertahap per 2 bit (`shift_code 1..7`, mis. `22-bit` / `20-bit`) dengan **TPDF dither** dan **histeresis ~60 ms** lalu otomatis kembali ke 24-bit penuh.
+* **Fitur Kompresi Opsi B:** Prediktor adaptif `Order-4/1/2/0`, lewati kanal hening `0x7F` (`0` bit), *Pairwise Mid-Side Stereo* (`FL/FR`, `SL/SR`), *1-bit Fine-Shift* (`0..15` via `flags[7:5]` + `rice_k[0]` Bit 7), dan mode cadangan *Packed Verbatim* (`32b 1.166 B / 24b 878 B / 16b 590 B / 12b 446 B / 10b 374 B`).
+* **Jaminan Bandwidth Hibrida (`<= 960 KB/s`):** Memadukan **VBV Leaky-Bucket** (`960 KB/s`, turun 1-bit di `8.192 B` / 2-bit di `16.384 B`), **EWMA Lambat** (`> 1.040 KB/s`), **BBA RP2350** (`Q < 24` / `< 12` / `>= 42`), dan **QPC TX Stall**. Selama ruang bandwidth cukup, stream dikirim **24-bit penuh (*bit-exact*)**; saat beban berlebih menetap, presisi turun bertahap per **1-bit memakai TPDF dither** paling rendah sampai **lantai `16-bit`**, lalu pulih pasca stabil **`1.500 ms`** (`<= 950 / <= 915 KB/s`), disertai **`Mode Experiment` (`1..24 bit`)** di antarmuka UI.
 
-### FR-04: Integritas Bit-Perfect, Sinkronisasi & Persistensi
-* **Pass-Through Audiophile (Bit-Perfect Mode):** Sampel diteruskan murni tanpa perubahan gain/DSP/lip-sync delay, sementara sinkronisasi clock dikendalikan oleh **Hysteretic PLL** hardware RP2350 (`48k step=2`, `96k step=1`).
-* **Kontrol Desktop Mode:** Mendukung gain per-kanal, *Studio Surround Shaper*, **AV Lip-Sync Delay (`0–200 ms`, buffer sirkular 6-ch)**, serta **Micro-ASRC** berumpan balik EP `0x83`.
-* **Persistensi Konfigurasi:** Pengaturan aplikasi (mode, profil, `active_device_id`, volume, sample rate mode, limiter, `lip_sync_delay_ms`, routing preset/map, trim/mute/solo/phase) disimpan otomatis ke `%APPDATA%\HT306Bridge\config.json` dan dimuat ulang saat startup.
+### FR-04: Integritas Bit-Perfect, Rantai Filter DSP & Persistensi
+* **Pass-Through Audiophile (Bit-Perfect Mode):** Sampel diteruskan murni tanpa perubahan gain/biquad/fold-down/time-alignment/lip-sync, sementara sinkronisasi clock dikendalikan oleh **Hysteretic PLL** hardware RP2350 (`48k step=2`, `96k step=1`).
+* **Rantai Filter Desktop & Direct DSP:** Mencakup bank biquad Butterworth `StudioSurroundShaper` (`LFE 24–110 Hz`, `Surround 120 Hz–6,5 kHz + Haas 15 ms` atau mode diskrit `24 Hz HPF + 12 kHz LPF`), `ApplyOutputTopology` (`2.0..5.1`), soft limiter `tanh()`, *Time-Alignment* (`0..25 ms`), **AV Lip-Sync Delay (`0–200 ms`)**, serta **Micro-ASRC** berumpan balik `EP 0x83`.
+* **Persistensi Konfigurasi:** Pengaturan aplikasi disimpan otomatis ke `%APPDATA%\HT306Bridge\config.json` (profil, matriks routing, geometri speaker, `experiment_mode` / `experiment_bit_depth`, kunci sample rate, bahasa UI) dan dimuat ulang saat startup.
 
 ### FR-05: Diagnostik Real-Time & Monitor Serial HUD
 * Terhubung secara simultan ke port serial CDC ACM (`COM4`) untuk memantau status hardware RP2350:
@@ -109,51 +104,49 @@ flowchart TD
 
 ---
 
-## 4. Tech Stack & Struktur Direktori
+## 4. Tech Stack Produksi & Struktur Direktori (`pc_stream_app/`)
 
-### Tech Stack
-* **Bahasa & Runtime:** Python 3.10+ (CLI/GUI Utama) dengan inti pelengkap C++20 (`pc_streamer`).
-* **Audio Capture:** Native Windows WASAPI via `ctypes` (memanggil antarmuka COM `ole32.dll` / `mmdeviceapi.h`) atau `soundcard`.
-* **Komunikasi USB:** Memanggil langsung `winusb.dll` dan `setupapi.dll` bawaan Windows (**100% native tanpa perlu install Zadig atau driver libusb pihak ketiga**).
-* **Build Executable:** Single-file standalone `.exe` via PyInstaller (pengguna akhir tidak perlu menginstall Python).
+### Tech Stack Produksi
+* **Host Native & Mesin Audio:** C++17 (`ht306_desktop_app.exe`), Win32 + COM (`ole32.dll` / `mmdeviceapi.h` / `audioclient.h`) pada utas **MMCSS `Pro Audio`** dengan pemakaian RAM rendah (`< 35 MB`).
+* **Komunikasi USB:** Pemanggilan native langsung ke `winusb.dll` + `setupapi.dll` (**`8-slot` I/O asinkron `OVERLAPPED`**, tanpa perlu Zadig berkat descriptor Microsoft OS 2.0 di firmware).
+* **Antarmuka Desktop:** **Microsoft Edge WebView2** merender bundel tunggal **Hallmark v2.0.0 Swiss Console** (**6 tab**: Dashboard, Mixer, Routing Matrix, Tes Akustik 3D Point-Cloud, Profil & Mode Experiment, Sistem & Log Diagnostik) lewat `bundle_ui.py`.
+* **Purwarupa Awal (`pc_streamer/`):** Purwarupa Python 3.10+ & test harness C yang dipertahankan sebagai referensi dan penguji validasi.
 
-### Tata Letak Direktori Proyek
+### Struktur Direktori Aplikasi PC
 ```text
-pc_streamer/
-├── CMakeLists.txt                 # Konfigurasi build C++ native
+pc_stream_app/
+├── CMakeLists.txt                   # Build C++17 desktop companion + target unit test CTest
 ├── src/
-│   ├── main.c                     # Pengujian harness C streamer
-│   └── (implementasi C++)
-├── ht306_bridge/                  # Aplikasi Companion Python
-│   ├── __init__.py
-│   ├── app.py                     # Entry point utama aplikasi (CLI/GUI)
-│   ├── audio_capture.py           # Klien penangkap audio WASAPI Loopback / Virtual Sink
-│   ├── lossless_encoder.py        # Encoder Delta-Rice real-time 96 kHz 24-bit
-│   ├── winusb_transport.py        # Wrapper native winusb.dll untuk endpoint Bulk RP2350
-│   ├── cdc_monitor.py             # Pembaca diagnostik serial COM4
-│   └── ui_tray.py                 # Icon status System Tray & HUD
-├── run_bridge.bat                 # Script peluncur satu-klik
-└── tests/
-    └── test_bridge_loopback.py    # Uji otomatis pipeline loopback audio
+│   ├── main_webview.cpp             # Jendela Win32, WebView2 JSON-RPC, PolicyWorker, hook Sleep/Wake
+│   ├── app_state.h / .cpp           # Snapshot POD aman-utas, telemetri, log & persistensi config.json
+│   ├── audio_capture.h / .cpp       # Loop WASAPI eCapture/eRender, rantai filter 6-ch & batch USB
+│   ├── audio_rate_dsp.h             # Polyphase Blackman Sinc/ASRC, StudioSurroundShaper, Hybrid ABR
+│   ├── usb_transport.h / .cpp       # WinUSB asinkron 8-slot EP 0x03/0x83 + sensor QPC + CDC monitor
+│   ├── audio_policy_manager.h/.cpp  # Aktivasi pin VB-Cable via COM IPolicyConfig & alih default
+│   └── audio_endpoint_helper.h/.cpp # Enumerasi perangkat audio Windows MMDevice
+├── tools/bundle_ui.py               # Minifier & penyatu index.html tunggal beserta verifikator aset
+├── ui/                              # Kode sumber modular Swiss Console (6 tab + Stage 3D Canvas)
+└── tests/test_audio_rate_dsp.cpp    # Unit test: resampler, shaper, ABR VBV/EWMA/BBA/QPC & codec
 ```
 
 ---
 
-## 5. Perintah Eksekusi (*Commands*)
+## 5. Perintah Build & Verifikasi
 
 ```powershell
-# 1. Jalankan Aplikasi Bridge pada mode development
-python pc_streamer/ht306_bridge/app.py
+# 1. Konfigurasi & build Aplikasi Desktop Native C++17 (w64devkit / Ninja)
+cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build pc_stream_app/build --target ht306_desktop_app test_audio_rate_dsp
 
-# 2. Jalankan dengan target device tertentu (misal Virtual Cable)
-python pc_streamer/ht306_bridge/app.py --device "CABLE Output" --rate 96000
+# 2. Bundel UI tunggal & verifikasi integritas skrip
+python pc_stream_app/tools/bundle_ui.py --inline-scripts --verify
 
-# 3. Uji Verifikasi End-to-End Encoding & Pipa USB
+# 3. Jalankan unit test C++ DSP/ABR/Codec + verifikasi End-to-End Python
+ctest --test-dir pc_stream_app/build --output-on-failure
 python tests/verify_end_to_end.py
-
-# 4. Bangun file Executable mandiri Windows (ht306_bridge.exe)
-pyinstaller --onefile --name "HT306_Audio_Bridge" pc_streamer/ht306_bridge/app.py
 ```
+
+*(Lihat [04. Panduan Build, Flash & Setup JRiver](./04_Build_Flash_and_JRiver_Setup.id.md) untuk pengaturan `PATH` lengkap termasuk kompilasi firmware `arm-none-eabi-gcc` dan `test_lossless_codec`.)*
 
 ---
 

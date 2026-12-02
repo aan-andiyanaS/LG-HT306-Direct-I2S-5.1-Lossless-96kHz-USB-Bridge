@@ -64,10 +64,11 @@ To deliver glitch-free audio without ever disabling global interrupts (`__disabl
 
 ```mermaid
 flowchart LR
-    subgraph CORE0["Core 0 (USB & Control)"]
-        USB_TASK["ht306_usb_task()\n(TinyUSB 8192B RX FIFO, Read <=256B\n+ EP 0x83 IN Feedback Queue)"]
-        REASM["ht306_usb_process_vendor_stream()\n(Bulk memcpy Reassembler)"]
-        USB_TASK --> REASM
+    subgraph CORE0["Core 0 (USB & Control — SRAM copy_to_ram)"]
+        USB_IRQ["USBCTRL_IRQ (Highest Priority 0x00)\nCFG_TUD_VENDOR_EPSIZE = 512B Multi-Packet RX"]
+        USB_TASK["ht306_usb_task() + EP 0x83 TX\nTinyUSB 8192B RX FIFO | tud_vendor_tx_cb() ACK\nCDC [VU 5.1] yields when tud_vendor_available > 0"]
+        REASM["ht306_usb_process_vendor_stream()\nStreaming Reassembler (min_pkt_len = 14B\nreq <= free_slots * 14B)"]
+        USB_IRQ --> USB_TASK --> REASM
     end
 
     subgraph SPSC1["Wait-Free Queue 1"]
@@ -75,21 +76,21 @@ flowchart LR
     end
 
     subgraph CORE1["Core 1 (Dedicated Unpacker in SRAM)"]
-        DEC["ht306_lossless_decode_frame_ex()\n(256 B CRC-8 LUT + Adaptive/Verbatim)"]
-        INT["ht306_i2s_write_frames_6ch()\n(1,024 B 4-Lane LUT)"]
+        DEC["ht306_lossless_decode_frame_ex()\n(Opsi B: Mid-Side, 0x7F Silent, Fine-Shift 0..15\nPacked Verbatim 32/24/16/12/10b + CRC-8)"]
+        INT["ht306_i2s_write_frames_6ch()\n(1,024 B 4-Lane Nibble LUT)"]
         DEC --> INT
     end
 
     subgraph SPSC2["Wait-Free Queue 2"]
-        PIO_RB["g_pio_ring_buffer[128 Blocks]\ng_write_blocks / g_dma_queued_blocks / g_read_blocks\n+ g_ring_block_rate[128] + Prefill 64 + __dmb()"]
+        PIO_RB["g_pio_ring_buffer[128 Blocks]\nPrefill 64 Blocks | Fast-Refill 16 Blocks\ng_ring_block_rate[128] + __dmb()"]
     end
 
     subgraph HW_DMA["DMA & PIO0 Hardware"]
-        DMA_AB["Chained DMA Channel A <-> B\n(ht306_dma_irq_handler + Hysteretic PLL / ASRC Lock + Soft-Ramp)"]
+        DMA_AB["Chained DMA Channel A <-> B\nht306_dma_irq_handler + Q16 Fade-In Ramp\n+ Hysteretic PLL / Integer Clock Lock"]
         SIL["g_silence_block (Zero Fallback)"]
         PIO_SM["PIO0_SM0 (GP2..GP7) | PIO1 (WS2812 GP16)"]
         DMA_AB --> PIO_SM
-        SIL -.->|"On Underrun"| DMA_AB
+        SIL -.->|"On Underrun / Idle"| DMA_AB
     end
 
     REASM --> PKT_Q --> DEC
@@ -98,10 +99,67 @@ flowchart LR
 
 1. **Race-Condition-Free (`Wait-Free Monotonic SPSC`):**
    * Both queues (USB Packet Queue `Core 0` $\rightarrow$ `Core 1` and I2S Ring Buffer `Core 1` $\rightarrow$ `DMA_IRQ_0`) rely on independent monotonic write/read counters paired with ARM Cortex-M33 memory barrier instructions (`__dmb()`).
-2. **Deterministic Stack Safety (`Static SRAM Allocation`):**
-   * All decoding scratch buffers (`g_core1_decoded_i2s32`) are pre-allocated statically in SRAM, ensuring `Core 1`'s `2 KB` stack remains completely safe from stack overflow.
-3. **Chained Ping-Pong DMA + Hysteretic PLL / Closed-Loop Micro-ASRC + Zero-Silence Fallback:**
-   * Two DMA channels (`g_dma_chan_a` and `g_dma_chan_b`) ping-pong back and forth in hardware, with a **64-block pre-fill watermark** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`) centered in the **128-block ring buffer** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`).
-   * **Bit-Perfect Mode (Hardware Hysteretic PLL):** Running off the **`147.428571 MHz`** system clock (`div_int = 12` @ 96 kHz, `div_int = 24` @ 48 kHz, baseline `-186 ppm`), the DMA ISR runs a **Schmitt-trigger hysteretic PLL** (`< 24` slow / `> 104` fast $\rightarrow$ return to nominal at `64`). The trim step adapts per sample rate: **`step = 2` at 48 kHz** (`+139.55 ppm` net, symmetric with 96 kHz) and **`step = 1` at 96 kHz**, keeping both 48 kHz and 96 kHz Bit-Perfect streams lock-stepped without host resampling or queue overflow.
-   * **Desktop Mode (Closed-Loop Micro-ASRC):** RP2350 streams queue telemetry (*feedback packets* + CRC-8) over USB Vendor IN (`EP 0x83`) to the host PC. When `g_host_asrc_active` is set and the PIO divider sits on an integer boundary (`div_frac8 == 0`), the hardware PLL holds its clock fixed while the PC polyphase `RateResampler6Ch` continuously tracks drift.
-   * **Zero-Silence Fallback:** If the host PC stalls audio transmission, the DMA interrupt automatically routes transfers to `g_silence_block` (zeroes), eliminating any pop or buzz sounds through the speakers. The `[VU 5.1]` CDC log reports `U:` (underrun), `O:` (overrun), and `Q:` (queued blocks).
+   * The entire firmware binary compiles with `pico_set_binary_type(..., copy_to_ram)` so zero XIP QSPI flash cache misses can stall `Core 1` unpacking or interrupt handlers.
+2. **Deterministic Stack Safety & High-Priority USB Service:**
+   * All decoding scratch buffers (`g_core1_decoded_i2s32`) are pre-allocated statically in SRAM, keeping `Core 1`'s `2 KB` stack completely safe.
+   * `USBCTRL_IRQ` runs at **`PICO_HIGHEST_IRQ_PRIORITY`** paired with **`CFG_TUD_VENDOR_EPSIZE = 512U`** (enabling multi-packet USB transfer harvesting per IRQ while keeping wire descriptor `wMaxPacketSize = 64 B` USB 1.1 compliant).
+   * `ht306_usb_process_vendor_stream()` dynamically bounds reads by `(free_slots * 14U)` (`min_pkt_len = 14U`) so partial chunks never stall behind full queue boundaries, while `[VU 5.1]` CDC serial logs yield automatically whenever `tud_vendor_available() > 0U`.
+3. **Chained Ping-Pong DMA + Fast-Refill (`16`) + Q16 Wakeup Fade-In + Dual Clock Strategy:**
+   * Two DMA channels (`g_dma_chan_a` and `g_dma_chan_b`) ping-pong continuously in hardware inside a **128-block ring buffer** (`64 ms @ 96 kHz` / `128 ms @ 48 kHz`), with an initial **64-block prefill watermark** (`32 ms @ 96 kHz` / `64 ms @ 48 kHz`).
+   * **Fast-Refill (`HT306_UNDERRUN_REFILL_BLOCKS = 16U`):** After a playback underrun recovery (`g_underrun_recovery`), DMA resumes as soon as `16 blocks` (`8 ms @ 96 kHz`) are buffered rather than waiting for all `64` prefill blocks, avoiding elongated silence gaps.
+   * **Q16 Linear Wakeup Fade-In (`ht306_i2s_build_fade_in_block`):** On transition from idle/underrun (`g_need_fade_in`), the first 48-frame wakeup block ramps smoothly from `0` to full amplitude (`Q16` slope `i / 48`) to prevent speaker cone step clicks.
+   * **Bit-Perfect Mode (Hardware Hysteretic PLL):** Running off **`147.428571 MHz`** (`1032 MHz / 7 / 1`, `div_int = 12 @ 96 kHz`, `24 @ 48 kHz`), the DMA ISR runs a **Schmitt-trigger hysteretic PLL** (`< 24` slow / `> 104` fast $\rightarrow$ nominal at `64`, `step = 2` at `48 kHz` / `step = 1` at `96 kHz`).
+   * **Desktop / Direct Studio Mode (Closed-Loop Micro-ASRC & Integer Clock Lock):** RP2350 streams queue telemetry over `EP 0x83` IN (with `tud_vendor_tx_cb()` instant ACK signaling). When `g_host_asrc_active` is true and the PIO divider sits on an integer boundary (`div_frac8 == 0`), hardware PLL trim holds fixed (`HT306_FB_FLAG_INT_CLK_LOCKED`) while PC `RateResampler6Ch` continuously compensates drift via feedback PI control.
+   * **Zero-Silence Fallback:** Whenever no valid audio blocks remain in the ring buffer, DMA switches to `g_silence_block` (pure zero words) and `ht306_i2s_mute_and_stop()` engages prior to BOOTSEL resets.
+
+---
+
+## 3.4. Hardware Synchronization & Protection Filter Flow (`RP2350-Zero`)
+
+To prevent buffer drops, transient clicks, or clock slippage inside the microcontroller, incoming packets pass through four deterministic hardware/firmware guard stages before reaching `IC602 (Pulsus PS9850)`:
+
+```mermaid
+flowchart TD
+    USB_RX["Incoming WinUSB Bulk Stream (EP 0x03 OUT)\n64B USB 1.1 Packets -> 512B IRQ Buffer -> 8192B FIFO"]
+    PARS{"Sync Word == 0xA55A\n& CRC-8 (poly 0x07) Valid?"}
+    DROP["Discard Corrupt Byte / Increment Err\nKeep Sync Alignment Intact"]
+    Q1["Push to Core 0 -> Core 1 Queue\ng_packet_queue[64] via __sev()"]
+
+    C1_DEC["Core 1 Static SRAM Decoder (< 0.03 ms)\nMid-Side Reconstruct + Rice Unpack -> Interleave 4-Lane"]
+    RB_CHK{"Play State & Ring Buffer Fill\n(g_pio_ring_buffer[128])"}
+
+    PREFILL["IDLE Initial Start:\nWait until >= 64 BlocksBuffered\nStream g_silence_block meanwhile"]
+    FAST_RE["Underrun Recovery:\nFast-Refill >= 16 Blocks (8 ms @ 96k)\nResume Immediately"]
+    ZERO_FB["Ring Empty / Host Pause:\nSwitch DMA Pointer -> g_silence_block\nFlag g_need_fade_in = true"]
+
+    FADE{"g_need_fade_in Active?\n(First Block After Silence/Underrun)"}
+    RAMP["Q16 Linear Fade-In (48 Frames)\nMultiply Sample x (i / 48) via Ramp Block"]
+
+    CLK{"Clock Mode?\nInteger Boundary & g_host_asrc_active"}
+    INT_CLK["Integer Clock Lock Fixed:\ndiv_int = 12 (96k) / 24 (48k), frac8 = 0\nReport Q Level on EP 0x83 to PC ASRC"]
+    HYST_PLL["Schmitt-Trigger Hysteretic PLL:\n< 24 Slow | > 104 Fast | Reset @ 64\nstep = 2 (48k) / 1 (96k)"]
+
+    PIO_OUT["PIO0_SM0 Falling-Edge BCK\nGP2 (LRCK), GP3 (BCK), GP4..GP6 (ADATA0..2)"]
+
+    USB_RX --> PARS
+    PARS -->|"No"| DROP --> USB_RX
+    PARS -->|"Yes"| Q1 --> C1_DEC --> RB_CHK
+
+    RB_CHK -->|"Idle Start & Q < 64"| PREFILL --> ZERO_FB
+    RB_CHK -->|"Recovery & Q < 16"| FAST_RE --> ZERO_FB
+    RB_CHK -->|"Empty (Q == 0)"| ZERO_FB --> CLK
+    RB_CHK -->|"Ready (Q >= Target)"| FADE
+
+    FADE -->|"Yes"| RAMP --> CLK
+    FADE -->|"No (Continuous)"| CLK
+
+    CLK -->|"ASRC Active"| INT_CLK --> PIO_OUT
+    CLK -->|"Bit-Perfect Direct"| HYST_PLL --> PIO_OUT
+```
+
+### Stage-by-Stage Hardware Filter Explanation
+1. **Sync-Word & `CRC-8` Framing Filter (`USB Reassembler`):** Scans incoming 64-byte USB bulk chunks for header `0xA55A` and checks `CRC-8` across header bytes `[2..12]` plus payload before entering `g_packet_queue[64]`. Corrupted frames are discarded cleanly without stalling valid packets or creating loud noise bursts.
+2. **Startup Prefill (`64`) vs Underrun Fast-Refill (`16`) Guard:** On initial stream startup, DMA keeps outputting clean zeros until `64` blocks (`32 ms @ 96 kHz`) accumulate—giving half a ring buffer of jitter cushion. If a transient USB interruption drains the ring completely later on, recovery requires only `16` blocks (`8 ms @ 96 kHz`) so playback resumes rapidly.
+3. **`Q16` Linear Wakeup Fade-In (`48` Samples):** Whenever audio exits silence or underrun (`g_need_fade_in`), `ht306_i2s_build_fade_in_block()` scales the first 48 frames monotonically from `0%` to `100%` amplitude, eliminating DC-step clicks at speaker cones without distorting subsequent continuous blocks.
+4. **Dual Clock Drift Filter (`Hysteretic PLL` vs `Integer Clock Lock`):** Prevents crystal oscillator mismatch between PC USB (`48/96 kHz` nominal) and RP2350 (`147.428571 MHz`). In **Bit-Perfect Mode**, hardware trims `PIO0` fractional divider (`step=1 @ 96k`, `step=2 @ 48k`) using wide hysteresis bounds (`< 24`, `> 104` $\rightarrow$ `64`). When host **Micro-ASRC** (`EP 0x83`) is active, RP2350 locks its divider strictly to integer counts (`div_frac8 = 0`, zero hardware clock modulation jitter) while the PC smoothly tracks drift via polyphase interpolation.
+5. **`Zero-Silence` Fallback (`g_silence_block`):** Keeps `BCK`/`LRCK` running cleanly with `0x00000000` data whenever PC playback pauses so `IC602 (Pulsus PS9850)` never loses I2S clock lock or clicks when audio resumes.

@@ -159,7 +159,66 @@ flowchart LR
 
 ---
 
-## 6.5. Quick Reference for Non-Technical Users
+## 6.5. Complete PC Audio DSP & Safety Filter Pipeline (`pc_stream_app`)
+
+Before audio leaves Windows toward the USB bridge, `pc_stream_app` routes every frame through an ordered chain of deterministic filters inside `AudioCapture::EmitProcessedFrames6Ch()`. Each stage handles a concrete acoustic, electrical, or bandwidth problem—without distorting clean signals when disabled or bypassed in **Bit-Perfect Mode**:
+
+```mermaid
+flowchart TD
+    WASAPI["1. WASAPI Event-Driven Capture\n(Decode Float32 / PCM16 / PCM24 / PCM32 -> Float64/32)"]
+    NORM["2. Channel Normalizer (1.0..7.1 -> 5.1)\n& Mode Switch (Direct / Stereo Upmix / Dual-Mono)"]
+    BP_CHK{"Bit-Perfect Mode Active?\n(Direct Studio Lock)"}
+
+    RESAMP_CHK{"Input Rate != Output Rate\nor Desktop Micro-ASRC Active?"}
+    RESAMP["3. RateResampler6Ch (64-Phase Blackman Sinc)\n32..64 Taps Polyphase LUT + Closed-Loop PI ASRC via EP 0x83"]
+    RESAMP_BP["Zero-Modification Bypass\n(Exact Sample Pass-Through)"]
+
+    SHAPER["4. StudioSurroundShaper (Butterworth Biquads + Haas)\nStereo/All-Stereo: LFE 24-110 Hz, SL/SR 120 Hz-6.5 kHz + 15 ms Delay\nDiscrete 5.1: LFE 24 Hz HPF + SL/SR 12 kHz Air Roll-Off"]
+    TOPO["5. ApplyOutputTopology Fold-Down\nMix Disabled Channels Cleanly into Active Targets (2.0..5.1)"]
+    GAIN_LIM["6. Per-Channel Gain/Mute/Solo Smoothing\n+ Soft Limiter tanh() (Threshold 0.85 -> Ceiling 0.9885)"]
+    DELAY["7. Spatial Time-Alignment (0..25 ms per Speaker)\n+ AV Lip-Sync Circular Delay (0..200 ms)"]
+
+    SIL_CHK{"Silent Signal Streak >= 600 ms?\n(All 6 Channels < Zero Threshold)"}
+    STANDBY["Silence Gate Standby:\nHalt USB TX -> RP2350 Blue Standby LED (g_silence_block)"]
+    ACTIVE["8. Hybrid ABR / Experiment Quantizer\n(24-bit Direct or VBV/EWMA/BBA/QPC Safeguard -> 24..16 bit + TPDF)"]
+    USBTX["9. Opsi B Lossless Encode + Batch <= 6 Subframes (3,584 B)\n-> 8-Slot Async OVERLAPPED WinUSB (EP 0x03 OUT)"]
+
+    WASAPI --> NORM --> BP_CHK
+    BP_CHK -->|"Yes"| RESAMP_BP --> SIL_CHK
+    BP_CHK -->|"No"| RESAMP_CHK
+    RESAMP_CHK -->|"Yes"| RESAMP --> SHAPER
+    RESAMP_CHK -->|"No"| RESAMP_BP --> SHAPER
+    SHAPER --> TOPO --> GAIN_LIM --> DELAY --> SIL_CHK
+
+    SIL_CHK -->|"Yes"| STANDBY
+    SIL_CHK -->|"No"| ACTIVE --> USBTX
+```
+
+### Stage-by-Stage Filter & DSP Breakdown
+
+1. **Multi-Format Decoder & Channel Normalizer (`NormalizeChannelsTo6ChLinear`):**
+   * Converts incoming WASAPI `IEEE_FLOAT32`, `PCM16`, `PCM24_PACKED`, or `PCM32` frames into normalized floats and maps `1.0` to `7.1` channel masks onto canonical `5.1` (`FL, FR, C, LFE, SL, SR`), applying configurable `-12..0 dB` attenuation (`-3.0 dB` default) when folding `6.1/7.1` rear surrounds into `SL/SR`.
+2. **Sample-Rate Clamping & Polyphase Blackman Sinc Resampler + Micro-ASRC (`RateResampler6Ch`):**
+   * Automatically clamps `> 96 kHz` sources (such as `192 kHz` or `384 kHz`) down to `96 kHz` (or `48 kHz` under `LOCK_48K`) using a precomputed **64-phase Blackman Windowed-Sinc polyphase filter bank** (`32..64 taps`, zero runtime `sin/cos` calls).
+   * In **Desktop Mode**, reads RP2350 ring fill (`EP 0x83`) and adjusts fractional phase continuously (`Micro-ASRC` PI controller, `32-tap`, `cutoff = 0.48`) to absorb crystal clock drift seamlessly. In **Bit-Perfect Mode** (and matching rate with ASRC disabled), it engages **0-bit-error bypass** and delegates clock synchronization to the RP2350 hardware PLL.
+3. **Butterworth Biquad Spatial Shaper & Haas Delay (`StudioSurroundShaper`):**
+   * Applies matched second-order **Butterworth IIR filters (`Q = 1/sqrt(2)`)**:
+     * When upmixing stereo (`Stereo Upmix` / `All-Stereo`), isolates Subwoofer **LFE strictly to `24 Hz – 110 Hz`** (eliminating vocal bleed), limits **Surround `SL/SR` to `120 Hz – 6.5 kHz`** with a **`15 ms` Haas delay** so frontal localization stays anchored at `FL/FR`.
+     * When playing **Discrete `5.1`**, leaves `FL/FR/C` completely untouched while applying a gentle **`24 Hz` subsonic high-pass** on LFE and **`12 kHz` air roll-off** on `SL/SR` to soften harsh satellite sibilance.
+4. **Output Topology Fold-Down (`ApplyOutputTopology`):**
+   * Dynamically supports **`2.0`, `2.1`, `3.1`, `4.0`, `4.1`, and `5.1`** physical speaker setups configured in the Swiss Console Matrix UI—intelligently downmixing inactive channels (`Center`, `Surround`, or `LFE`) rather than discarding movie dialogue or bass.
+5. **Gain Smoothing, Phase Polarity & `tanh()` Soft Limiter (`ApplySoftLimiter`):**
+   * Smooths slider adjustments (`-60..+6 dB` master + `-12..+12 dB` channel trims) frame-by-frame to avoid zipper noise, applies polarity inversion/solo/mute, and protects against digital clipping above **`0.85` amplitude** (`~ -1.4 dBFS`) using a hyperbolic tangent curve capped at **`0.9885`** (`threshold + headroom * tanh((|x| - threshold) / headroom)`).
+6. **Spatial Time-Alignment (`0..25 ms`) & AV Lip-Sync Delay (`0..200 ms`):**
+   * Compensates asymmetric room speaker distances (`speaker_distances_m`) by delaying closer speakers to match the acoustic arrival time of the farthest speaker (`0..25 ms`), followed by a 6-channel circular AV synchronization buffer (`0..200 ms`, default `24 ms` in `Cinema 5.1`).
+7. **Silence Gate (`~600 ms`) & Wakeup Resume Grace (`250 ms`):**
+   * After ~`600 ms` of continuous zero-level samples, suspends USB packet transmission so the RP2350 shifts to `g_silence_block` (**Standby Blue LED**). Upon audio resumption or wake from Windows sleep (`250 ms` `in_resume_grace`), suppresses ABR emergency drops while buffers refill.
+8. **Hybrid ABR Guard & 8-Slot Async WinUSB Transport (`EP 0x03 OUT` + `EP 0x83 IN`):**
+   * Passes quantized 48-frame blocks through the **Opsi B Codec + Hybrid ABR** (see [Doc 02 §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode)) and dispatches batches up to **`6 subframes / 3,584 B`** over **`8` asynchronous `OVERLAPPED` WinUSB slots** with QPC TX stall monitoring.
+
+---
+
+## 6.6. Quick Reference for Non-Technical Users
 
 To ensure reliable daily playback:
 1. **In JRiver Media Center:** Set output to **`LG HT306 Home Theater [WASAPI]`**. Do not turn on raw *Bitstreaming* (undecoded Dolby/DTS bitstreams) because the bridge expects decoded multichannel PCM.
@@ -173,7 +232,7 @@ To ensure reliable daily playback:
 
 ---
 
-## 6.6. Technical Code Mapping: File Responsibilities
+## 6.7. Technical Code Mapping: File Responsibilities
 
 For developers, the table below maps each stage of the topology to its concrete source code implementation in the repository:
 
@@ -182,11 +241,11 @@ For developers, the table below maps each stage of the topology to its concrete 
 | Pipeline Role | Source Files | Key Responsibilities & Functions |
 | :--- | :--- | :--- |
 | **VB-Cable Policy & Endpoint Manager** | [audio_policy_manager.h](../pc_stream_app/src/audio_policy_manager.h)<br>[audio_policy_manager.cpp](../pc_stream_app/src/audio_policy_manager.cpp)<br>[policy_config.h](../pc_stream_app/src/policy_config.h) | • `SyncEndpointNames()`: Renames endpoints to `LG HT306 Home Theater` and `LG HT306 Loopback Stream`, disabling unwanted 16-channel variants.<br>• `EnsureCaptureEndpointActive()`: Enforces `DEVICE_STATE_ACTIVE` on `eCapture` via registry and `IPolicyConfig::SetEndpointVisibility`.<br>• `SwitchToHT306()` & `RestorePreviousDefault()`: Handles automatic Windows default playback switching on RP2350 connect/disconnect.<br>• `ApplySampleRateToHT306Endpoints()`: Configures 5.1 surround formats (48k or 96k) across both Render and Capture pins. |
-| **Audio Capture & Frame Dispatch** | [audio_capture.h](../pc_stream_app/src/audio_capture.h)<br>[audio_capture.cpp](../pc_stream_app/src/audio_capture.cpp) | • `CaptureLoop()`: Targets `eCapture` (`LG HT306 Loopback Stream`) as primary capture to decouple from JRiver's exclusive lock.<br>• `CheckCaptureEndpointGain()`: Automatically unmutes the capture pin if muted in Windows.<br>• `NormalizeChannelsTo6Ch()`: Normalizes mono, stereo, or 5.1 inputs into canonical 6-channel order (`FL, FR, C, LFE, SL, SR`).<br>• `EmitProcessedFrames6Ch()`: Applies smoothed channel gains, soft limiter, metering, 600ms silence gate, and micro-paced USB packet delivery. |
-| **Format Decoding & Resampling DSP** | [audio_rate_dsp.h](../pc_stream_app/src/audio_rate_dsp.h) | • `ResolveTargetSampleRate()`: Clamps rates to `48 kHz` or `96 kHz` based on UI preference.<br>• `DecodeInterleavedFrameToFloat6()`: Decodes `IEEE_FLOAT32`, `PCM16`, `PCM24_PACKED`, and `PCM32` formats.<br>• `RateResampler6Ch`: 6-channel Blackman Windowed-Sinc resampler (16–64 taps) with automatic bit-exact bypass.<br>• `FloatToInt32Safe()`: Double-precision scaling to signed 32-bit integer preventing integer overflow wrap-around. |
-| **WinUSB Transport & CDC Monitor** | [usb_transport.h](../pc_stream_app/src/usb_transport.h)<br>[usb_transport.cpp](../pc_stream_app/src/usb_transport.cpp) | • `CheckHardwarePresence()` & `Open()`: Detects RP2350 (`VID 0x2E8A`, `PID 0x4306`) and opens **WinUSB Bulk OUT (`EP 0x03`)**.<br>• `WritePacket()`: Sends compressed audio packets via `WinUsb_WritePipe`.<br>• `WorkerLoop()`, `OpenSerialPort()`, & `PollSerial()`: Manages hotplug detection and reads CDC ACM serial heartbeat messages. |
-| **Device Enumeration & Shared State** | [audio_endpoint_helper.h](../pc_stream_app/src/audio_endpoint_helper.h)<br>[audio_endpoint_helper.cpp](../pc_stream_app/src/audio_endpoint_helper.cpp)<br>[app_state.h](../pc_stream_app/src/app_state.h)<br>[app_state.cpp](../pc_stream_app/src/app_state.cpp) | • `EnumerateDevices()`: Enumerates active Windows audio endpoints.<br>• `AppState`: Stores UI selections, sample rate preferences (`LOCK_96K` default / `LOCK_48K`), atomic telemetry metrics (`StreamTelemetry`), and real-time VU levels (`ChannelMeters`). |
-| **UI Dashboard & WebView2 Bridge** | [main_webview.cpp](../pc_stream_app/src/main_webview.cpp)<br>[settings.js](../pc_stream_app/ui/js/settings.js)<br>[telemetry.js](../pc_stream_app/ui/js/telemetry.js)<br>[CMakeLists.txt](../pc_stream_app/CMakeLists.txt) | • `PolicyWorkerLoop()` in `main_webview.cpp`: Handles asynchronous audio policy tasks, Windows Sound Settings sample rate sync, debounced `WM_DEVICECHANGE` events, and incremental JSON telemetry dispatch.<br>• `settings.js` & `telemetry.js`: Renders active sample rate status (**`96 kHz`** default / **`48 kHz`**), capture path badges, and 6-channel VU meters. |
+| **Audio Capture, DSP Filters & Batch Dispatch** | [audio_capture.h](../pc_stream_app/src/audio_capture.h)<br>[audio_capture.cpp](../pc_stream_app/src/audio_capture.cpp) | • `CaptureLoop()`: Targets `eCapture` (`LG HT306 Loopback Stream`) as primary capture to decouple from JRiver's exclusive lock (`eRender` fallback), running MMCSS `Pro Audio`.<br>• `EmitProcessedFrames6Ch()`: Orchestrates gain smoothing, phase, `ApplySoftLimiter` (`tanh()`), `StudioSurroundShaper`, `Time-Alignment`, `Lip-Sync Delay`, `600 ms` silence gate, `AdaptiveUsbBudgetController` ABR / Experiment bypass, and batched `FlushUsbBatch` (`<= 6 subframes / 3,584 B`). |
+| **DSP Pipeline & Hybrid ABR Controller** | [audio_rate_dsp.h](../pc_stream_app/src/audio_rate_dsp.h) | • `DecodeInterleavedFrameToFloat8()` & `NormalizeChannelsTo6ChLinear()` (`1..8 ch -> 5.1`).<br>• `RateResampler6Ch`: 64-phase Blackman Windowed-Sinc resampler (`16–64 taps`) + Micro-ASRC & 0-bit-error bypass.<br>• `StudioSurroundShaper`: Butterworth biquads (`24 Hz`, `110 Hz`, `120 Hz`, `6.5 kHz`, `12 kHz`) + `15 ms` Haas delay.<br>• `ApplyOutputTopology()`, `ComputeTimeAlignmentDelaysMs()`, `QuantizePcm24Block()` + `NextTpdfDither()`.<br>• `AdaptiveUsbBudgetController`: Hybrid VBV (`960 KB/s`), EWMA (`1,040 KB/s`), BBA (`EP 0x83`), QPC TX stall guard, `16-bit` floor, and `1,500 ms` step-up hold. |
+| **8-Slot Async WinUSB & CDC Monitor** | [usb_transport.h](../pc_stream_app/src/usb_transport.h)<br>[usb_transport.cpp](../pc_stream_app/src/usb_transport.cpp) | • `Open()` & `WritePacket()`: Opens RP2350 (`VID 0x2E8A`, `PID 0x4306`) with **`8` asynchronous `OVERLAPPED` TX slots** on Bulk OUT `EP 0x03`, tracking QPC scheduling stall debt (`>= 10 ms` / `>= 16 ms`).<br>• `PollFeedback()`: Reads RP2350 queue & `HT306_FB_FLAG_INT_CLK_LOCKED` telemetry on Bulk IN `EP 0x83`.<br>• `WorkerLoop()` & `HandleSystemResume()`: Instant hotplug, Windows sleep/resume safe cancel & rebind, and CDC ACM serial diagnostics. |
+| **Device Enumeration & Thread-Safe Store** | [audio_endpoint_helper.h](../pc_stream_app/src/audio_endpoint_helper.h)<br>[audio_endpoint_helper.cpp](../pc_stream_app/src/audio_endpoint_helper.cpp)<br>[app_state.h](../pc_stream_app/src/app_state.h)<br>[app_state.cpp](../pc_stream_app/src/app_state.cpp) | • `EnumerateDevices()`: Enumerates active Windows audio endpoints.<br>• `AppState`: Thread-safe POD snapshots (`AudioDspSettings`, `CustomDspProfile`, `ExperimentMode`, `StreamTelemetry`, `HardwareInfo`, `ChannelMeters`). |
+| **Hallmark Swiss Console WebView2 UI** | [main_webview.cpp](../pc_stream_app/src/main_webview.cpp)<br>[app.js](../pc_stream_app/ui/js/app.js)<br>[stage3d.js](../pc_stream_app/ui/js/stage3d.js)<br>[bundle_ui.py](../pc_stream_app/tools/bundle_ui.py) | • `main_webview.cpp`: Runs asynchronous audio policy worker, Windows sample rate sync, debounced `WM_DEVICECHANGE`, sleep/wake hooks, and JSON telemetry.<br>• `ui/` (`bundle_ui.py` inline single-file SPA): 6-tab Hallmark v2.0.0 Swiss Console (`dashboard`, `mixer`, `routing`, `test` w/ 3D point cloud, `profiles` + Mode Experiment, `system` + live diagnostics log). |
 
 ---
 
@@ -194,8 +253,8 @@ For developers, the table below maps each stage of the topology to its concrete 
 
 | Pipeline Role | Source Files | Key Responsibilities & Functions |
 | :--- | :--- | :--- |
-| **Lossless Codec Algorithm** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Shared between PC and MCU** (compiled into both binaries).<br>• On PC (`ht306_lossless_encode_frame_flags`): Compresses 48 samples × 6 channels (`24-bit`) into ≤ 1200-byte packets (`<= 878 B` in *verbatim fallback*) with a 14-byte header (`0xA55A` sync, sequence, flags, rice parameters, and **Header `[2..12]` + Payload CRC-8**).<br>• On RP2350 (`ht306_lossless_decode_frame_ex`): Decompresses frames back into 32-bit MSB-aligned PCM with 0 bit errors. |
-| **USB Descriptors & TinyUSB Receiver** | [ht306_usb.h](../firmware/include/ht306_usb.h)<br>[tusb_config.h](../firmware/include/tusb_config.h)<br>[usb_descriptors.c](../firmware/src/usb_descriptors.c) | • Composite USB descriptor (`CDC ACM Serial` + `Vendor Bulk OUT EP 0x03`) and **Microsoft OS 2.0** descriptors for automatic WinUSB binding on Windows 10/11 without Zadig.<br>• `ht306_usb_task()` & `ht306_usb_process_vendor_stream()`: Reassembles incoming 64-byte bulk chunks into complete 0xA55A packets. |
-| **Dual-Core RP2350-Zero Orchestration** | [main.c](../firmware/src/main.c) | • **Core 0 (`main`):** Serves TinyUSB tasks, enqueues packets into lock-free `g_packet_queue[32]`, wakes Core 1 via `__sev()`, and prints serial telemetry.<br>• **Core 1 (`ht306_core1_lossless_worker`):** Wakes via `__wfe()`, unpacks audio in SRAM, adapts I2S clocks, pushes frames to DMA, and updates the status LED. |
-| **Multi-Lane I2S Engine & Chained DMA** | [i2s_engine.h](../firmware/include/i2s_engine.h)<br>[i2s_engine.c](../firmware/src/i2s_engine.c)<br>[i2s_multi.pio](../firmware/src/i2s_multi.pio) | • Implements an SRAM SPSC ring buffer, silence block protection, and **Chained Ping-Pong DMA** with ±0.02% drift tracking.<br>• The assembly program `i2s_multi.pio` drives `GP2` (`LRCK`), `GP3` (`BCK`), and `GP4`–`GP6` (`ADATA0`–`ADATA2`) synchronously to `IC602 (Pulsus PS9850)`. |
+| **Lossless Codec Algorithm** | [lossless_codec.h](../firmware/include/lossless_codec.h)<br>[lossless_codec.c](../firmware/src/lossless_codec.c) | • **Shared between PC and MCU** (compiled into both binaries).<br>• On PC (`ht306_lossless_encode_frame_shifted` & `..._flags`): Compresses 48 samples × 6 channels via **Opsi B** (Mid-Side, Silent Skip `0x7F`, 1-bit fine-shift `0..15`, `Order-4/1/2/0` predictors, and packed verbatim `32/24/16/12/10-bit`) with **CRC-8 over Header `[2..12]` + Payload**.<br>• On RP2350 (`ht306_lossless_decode_frame_ex`): Decompresses frames back into 32-bit MSB-aligned PCM (`0 bit error`) in `< 0.03 ms`. |
+| **USB Descriptors & TinyUSB Receiver** | [ht306_usb.h](../firmware/include/ht306_usb.h)<br>[tusb_config.h](../firmware/include/tusb_config.h)<br>[usb_descriptors.c](../firmware/src/usb_descriptors.c) | • Composite USB descriptor (`CDC ACM Serial` + `Vendor Bulk EP 0x03 OUT / EP 0x83 IN`) and **Microsoft OS 2.0** descriptors for automatic WinUSB binding on Windows 10/11 without Zadig.<br>• Uses `CFG_TUD_VENDOR_EPSIZE = 512U` IRQ transfer buffer (`64 B` wire descriptor `wMaxPacketSize`), streaming parser `min_pkt_len = 14U`, and `tud_vendor_tx_cb()` instant feedback ACK. |
+| **Dual-Core RP2350-Zero Orchestration** | [main.c](../firmware/src/main.c) | • **Core 0 (`main` & `ht306_core0_loop`):** Initializes `147.428571 MHz` exact clock, `USBCTRL_IRQ` highest priority, lock-free `g_packet_queue[64]`, `EP 0x83` feedback packets, and yields `[VU 5.1]` CDC TX when `tud_vendor_available() > 0`.<br>• **Core 1 (`ht306_core1_lossless_worker`):** Wakes via `__wfe()`, unpacks in SRAM (`copy_to_ram`), and pushes interleaved blocks to DMA. |
+| **Multi-Lane I2S Engine & Chained DMA** | [i2s_engine.h](../firmware/include/i2s_engine.h)<br>[i2s_engine.c](../firmware/src/i2s_engine.c)<br>[i2s_multi.pio](../firmware/src/i2s_multi.pio) | • SRAM 128-block SPSC ring buffer (`Prefill 64`, `Fast-Refill 16` after underrun), `ht306_i2s_build_fade_in_block()` Q16 48-frame wakeup ramp, `g_silence_block` fallback, and Hysteretic PLL vs Integer Clock Lock.<br>• Assembly program `i2s_multi.pio` (`PIO0_SM0`) drives `GP2` (`LRCK`), `GP3` (`BCK`), and `GP4`–`GP6` (`ADATA0`–`ADATA2`) synchronously to `IC602 (Pulsus PS9850)`. |
 | **LED, Multiplexer & Remote Control** | [ht306_control.h](../firmware/include/ht306_control.h)<br>[ht306_control.c](../firmware/src/ht306_control.c) | • Controls MUX pin **`GP8`** (`HIGH` = PC USB mode), remote pin **`GP9`**, and WS2812 RGB LED **`GP16`** (Blue = Standby, Green = 48 kHz, Purple = 96 kHz, Red = Error). |
