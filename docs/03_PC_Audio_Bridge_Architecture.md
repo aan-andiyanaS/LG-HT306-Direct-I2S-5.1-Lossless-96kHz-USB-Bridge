@@ -1,16 +1,16 @@
-# PRD & Technical Architecture: HT306 PC Audio Bridge Companion
+# 3. PRD & Technical Architecture: HT306 PC Audio Bridge Companion
 
-🌐 **Language:** **English** | [Bahasa Indonesia](./05_PC_Audio_Bridge_PRD_and_Architecture.id.md)
+🌐 **Language:** **English** | [Bahasa Indonesia](./03_PC_Audio_Bridge_Architecture.id.md)
 
-[⬅️ Back to Main README](../README.md) | [Hardware & Mod Guide](./01_Hardware_Architecture_and_Mod_Guide.md) | [96 kHz Codec](./02_Lossless_96kHz_Codec_Specification.md) | [PIO 4-Lane & DMA](./03_PIO_4Lane_I2S_and_DualCore_DMA.md) | [JRiver Audio Topology](./06_JRiver_Audio_Data_Topology.md) | [Complete Architecture](./07_Complete_Architecture_and_Topology.md) | [Credits & Tech Stack](./08_Credits_and_Acknowledgments.md)
+[⬅️ Back to Main README](../README.md) · Previous: **[2. Hardware Architecture & Mod Guide](./02_Hardware_Architecture_and_Mod_Guide.md)** · Next: **[4. PC Audio DSP & Player Topology](./04_PC_Audio_DSP_and_Player_Topology.md)**
 
 > [!NOTE]
 > **PC Host Implementation Evolution:**
-> This PRD defines the requirements and logical dataflow established during the initial Python prototype (`pc_streamer/`). For production, the desktop host has evolved into a high-performance C++17 native companion with a modern WebView2 interface (`pc_stream_app/`), documented in [ADR-003](./decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md), [06. JRiver Audio Data Topology](./06_JRiver_Audio_Data_Topology.md), and [07. Complete Architecture and Topology](./07_Complete_Architecture_and_Topology.md).
+> This PRD defines the requirements and logical dataflow established during the initial Python prototype (`pc_streamer/`). For production, the desktop host has evolved into a high-performance C++17 native companion with a modern WebView2 interface (`pc_stream_app/`), documented in [ADR-003](./decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md), [01. System Architecture](./01_System_Architecture_and_Topology.md), and [04. PC Audio DSP & Player Topology](./04_PC_Audio_DSP_and_Player_Topology.md).
 
 ---
 
-## 1. Objective & Product Vision
+## 3.1. Objective & Product Vision
 
 Build an ultra-lightweight, high-performance **PC Companion Audio Bridge (`HT306 Audio Bridge`)** for Windows 10/11 that bridges desktop system audio and audiophile media players (JRiver, Foobar2000, Tidal) to the **LG HT306 Home Theater** powered by the **Waveshare RP2350-Zero** via an asynchronous **WinUSB Bulk Pipe**.
 
@@ -22,7 +22,7 @@ Native USB Audio Class 2.0 (UAC2) over Full-Speed USB (12 Mbps) causes severe Wi
 
 ---
 
-## 2. System Architecture & End-to-End Data Flow
+## 3.2. System Architecture & End-to-End Data Flow
 
 ```mermaid
 flowchart TD
@@ -31,8 +31,8 @@ flowchart TD
     end
 
     subgraph BRIDGE["2. HT306 PC Audio Bridge (pc_stream_app)"]
-        CAP["WASAPI Capture & DSP Chain\n(Detailed in Doc 06 §6.5)"]
-        ENC["Adaptive Codec & Hybrid ABR\n(Detailed in Doc 02 §2.3 & §2.5)"]
+        CAP["WASAPI Capture & DSP Chain\n(Detailed in Doc 04 §4.5)"]
+        ENC["Adaptive Codec & Hybrid ABR\n(Detailed in Doc 05 & Doc 06)"]
         USB_TX["8-Slot Async WinUSB TX\n(EP 0x03 OUT / EP 0x83 IN)"]
         MON["CDC Serial & Feedback Client"]
         UI["Hallmark Swiss Console WebView2\n(6 Tabs + config.json)"]
@@ -45,7 +45,7 @@ flowchart TD
         EP["USB Device Endpoints\n(WinUSB + CDC ACM)"]
         C0["Core 0: USB RX & 14B Reassembler"]
         C1["Core 1: Adaptive SRAM Unpacker"]
-        DMA["Chained Ping-Pong DMA\n(Detailed in Doc 03 §3.4)"]
+        DMA["Chained Ping-Pong DMA\n(Detailed in Doc 07 §7.4)"]
         PIO["PIO0 4-Lane I2S Master\n(48 / 96 kHz Exact Lock)"]
 
         USB_TX --> EP --> C0 --> C1 --> DMA --> PIO
@@ -60,7 +60,7 @@ flowchart TD
 
 ---
 
-## 3. Functional Specifications (FR)
+## 3.3. Functional Specifications (FR)
 
 ### FR-01: Windows Audio Capture Engine (WASAPI)
 * **Modes Supported:**
@@ -94,7 +94,7 @@ flowchart TD
 
 ---
 
-## 4. Production Tech Stack & Directory Structure (`pc_stream_app/`)
+## 3.4. Production Tech Stack & Directory Structure (`pc_stream_app/`)
 
 ### Production Tech Stack
 * **Native Host & Audio Engine:** C++17 (`ht306_desktop_app.exe`), Win32 + COM (`ole32.dll` / `mmdeviceapi.h` / `audioclient.h`) running on an **MMCSS `Pro Audio`** priority capture thread with `< 35 MB` RAM overhead.
@@ -121,7 +121,7 @@ pc_stream_app/
 
 ---
 
-## 5. Build & Verification Commands
+## 3.5. Build & Verification Commands
 
 ```powershell
 # 1. Configure & build Native C++17 Desktop App (w64devkit / Ninja)
@@ -136,11 +136,11 @@ ctest --test-dir pc_stream_app/build --output-on-failure
 python tests/verify_end_to_end.py
 ```
 
-*(See [04. Build, Flash, and JRiver Setup](./04_Build_Flash_and_JRiver_Setup.md) for complete `PATH` instructions including `arm-none-eabi-gcc` firmware builds and `test_lossless_codec`.)*
+*(See [08. Build, Flash, and Host Setup](./08_Build_Flash_and_Host_Setup.md) for complete `PATH` instructions including `arm-none-eabi-gcc` firmware builds and `test_lossless_codec`.)*
 
 ---
 
-## 6. Code Style Conventions
+## 3.6. Code Style Conventions
 
 - **Clean Code:** Small functions doing one thing at one abstraction level. Verb naming for operations, noun naming for state contexts.
 - **Ponytail Ladder:** Leverage native Windows DLLs (`winusb.dll`, `ole32.dll`) before installing third-party frameworks. Minimal footprint, maximum reliability.
@@ -167,7 +167,7 @@ def write_bulk_packet(pipe_handle: int, packet_bytes: bytes, timeout_ms: int = 5
 
 ---
 
-## 7. Boundaries
+## 3.7. Boundaries
 
 | Category | Rules |
 | :--- | :--- |
@@ -177,7 +177,7 @@ def write_bulk_packet(pipe_handle: int, packet_bytes: bytes, timeout_ms: int = 5
 
 ---
 
-## 8. Success Criteria & Definition of Done
+## 3.8. Success Criteria & Definition of Done
 
 1. **Zero PC Lag:** Running the bridge application causes 0% Windows UI stutter, zero DPC latency spikes, and 0 dropped frames during 2 hours of continuous playback.
 2. **Audio Bit-Perfectness:** Verified mathematically with 0 bit errors on test sweeps.

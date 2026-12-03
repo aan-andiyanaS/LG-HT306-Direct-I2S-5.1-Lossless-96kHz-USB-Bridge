@@ -1,14 +1,14 @@
-# 3. Arsitektur Mesin `PIO0` 4-Lane Synchronous I2S & Dual-Core Wait-Free DMA
+# 7. Arsitektur Mesin `PIO0` 4-Lane Synchronous I2S & Dual-Core Wait-Free DMA
 
-🌐 **Bahasa:** [English](./03_PIO_4Lane_I2S_and_DualCore_DMA.md) | **Bahasa Indonesia**
+🌐 **Bahasa:** [English](./07_RP2350_PIO_I2S_and_DualCore_DMA.md) | **Bahasa Indonesia**
 
-[⬅️ Kembali ke README Utama](../README.id.md)
+[⬅️ Kembali ke README Utama](../README.id.md) · Sebelumnya: **[6. Filter Pengaman ABR](./06_Adaptive_ABR_and_Safety_Filters.id.md)** · Berikutnya: **[8. Build, Flash & Setup Host](./08_Build_Flash_and_Host_Setup.id.md)**
 
 Dokumen ini menjelaskan cara kerja generator sinyal I2S multi-lane pada [`firmware/src/i2s_multi.pio`](../firmware/src/i2s_multi.pio), [`firmware/src/i2s_engine.c`](../firmware/src/i2s_engine.c), dan orkestrasi Dual-Core Cortex-M33 pada [`firmware/src/main.c`](../firmware/src/main.c).
 
 ---
 
-## 3.1. Sekuens Timing `PIO0` 4-Lane Synchronous I2S (`i2s_multi.pio`)
+## 7.1. Sekuens Timing `PIO0` 4-Lane Synchronous I2S (`i2s_multi.pio`)
 
 Berbeda dengan DAC stereo biasa yang hanya memiliki 1 jalur data, chip **`Pulsus PS9850` (`IC602`)** menerima **3 jalur data I2S paralel (`ADATA0`, `ADATA1`, `ADATA2`)** yang berbagi satu **`BCK`** dan satu **`LRCK`**.
 
@@ -45,7 +45,7 @@ sequenceDiagram
 
 ---
 
-## 3.2. Bit-Interleaving 4-Lane (`ht306_interleave_4lanes_to_pio_words`)
+## 7.2. Bit-Interleaving 4-Lane (`ht306_interleave_4lanes_to_pio_words`)
 
 Karena instruksi `out pins, 4` menggeser 4 bit sekaligus dari *Output Shift Register* (`OSR`) menuju pin `GP4..GP7` pada setiap siklus `BCK`, fungsi `ht306_interleave_4lanes_to_pio_words()` di [`i2s_engine.c`](../firmware/src/i2s_engine.c) menyusun setiap bit ke-$b \in \lbrace 31, \dots, 0 \rbrace$ dari 4 kanal ke dalam satu *nibble* 4-bit:
 
@@ -58,7 +58,7 @@ Setiap 1 waktu cuplik ($1/F_s$) menghasilkan **8 word 32-bit (`32 Byte`)** di da
 
 ---
 
-## 3.3. Orkestrasi Dual-Core & Wait-Free SPSC Chained Ping-Pong DMA
+## 7.3. Orkestrasi Dual-Core & Wait-Free SPSC Chained Ping-Pong DMA
 
 Untuk menjamin aliran audio bebas *glitch* tanpa pernah mematikkan interupsi global (`__disable_irq`):
 
@@ -106,23 +106,11 @@ flowchart LR
 
 ---
 
-## 3.4. Alur Filter & Pengaman Sinkronisasi Hardware (`RP2350-Zero`)
+## 7.4. Mekanisme Filter Sinkronisasi & Proteksi Hardware (`RP2350-Zero`)
 
-Untuk mencegah *glitch*, bunyi letupan transien, maupun pergeseran frekuensi clock di tingkat mikrokontroler, paket yang masuk melewati empat tahapan filter pengaman deterministik sebelum keluar ke `IC602 (Pulsus PS9850)`:
+Untuk mencegah *glitch*, bunyi letupan transien, maupun pergeseran frekuensi clock di mikrokontroler, setiap blok audio terdekode mengalir terurut melalui **Penyatuan Paket (`0xA55A` + `CRC-8`)** → **Interleave 4-Lane Core 1** → **Status Ring DMA (Prefill / Fast-Refill)** → **Fade-In Bangun `Q16`** → **Kendali Clock Ganda** sebelum dipancarkan ke `GP2..GP6`.
 
-### Alur Utama Sinkronisasi & Pengaman Hardware (`Ringkasan`)
-
-```mermaid
-flowchart LR
-    U1["1. Aliran WinUSB\n(EP 0x03 OUT)"] --> U2["2. Filter Sync 0xA55A\n& Checksum CRC-8"]
-    U2 --> U3["3. Dekode Core 1\n& Interleave 4-Lane"]
-    U3 --> U4["4. Status Ring DMA\n(64 / 16 / Nol)"]
-    U4 --> U5["5. Fade-In Q16\n(Ramp 48-Frame)"]
-    U5 --> U6["6. Kontrol Clock\n(PLL / Int Lock)"]
-    U6 --> U7["7. PIO0_SM0\n(GP2..GP6 I2S)"]
-```
-
-#### Pecahan A: Mesin Status Buffer DMA, Fast-Refill (`16`) & Fade-In Bangun (`Q16`)
+#### Mesin Status Buffer DMA, Fast-Refill (`16`) & Fade-In Bangun (`Q16`)
 
 ```mermaid
 stateDiagram-v2
@@ -142,7 +130,7 @@ stateDiagram-v2
     UnderrunRecovery --> FadeInBlock: Q >= 16 Tercapai
 ```
 
-#### Pecahan B: Logika Kendali Clock Ganda (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
+#### Logika Kendali Clock Ganda (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
 
 ```mermaid
 flowchart TD

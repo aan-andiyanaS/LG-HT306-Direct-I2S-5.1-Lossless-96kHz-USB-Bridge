@@ -1,14 +1,14 @@
-# 1. LG HT306 Hardware Architecture & Direct-I2S Injection Guide
+# 2. LG HT306 Hardware Architecture & Direct-I2S Injection Guide
 
-🌐 **Language:** **English** | [Bahasa Indonesia](./01_Hardware_Architecture_and_Mod_Guide.id.md)
+🌐 **Language:** **English** | [Bahasa Indonesia](./02_Hardware_Architecture_and_Mod_Guide.id.md)
 
-[⬅️ Back to Main README](../README.md)
+[⬅️ Back to Main README](../README.md) · Previous: **[1. System Architecture & Topology](./01_System_Architecture_and_Topology.md)** · Next: **[3. PC Audio Bridge Architecture](./03_PC_Audio_Bridge_Architecture.md)**
 
 This document details the internal hardware architecture of the **LG HT306 (`HT306SU` / `HT306SF` / `HT306PD`)** mainboard, the physical layout of the 5 series SMD damping resistors tapped for **`Waveshare RP2350-Zero`** I2S injection, and the technical explanation of why **`AUX` mode** and **Stock LG Hardware EQ (`2 to 5.1 PLII`, `Bass Blast`, `Natural`)** will never alter, downmix, or interfere with pure 5.1 multichannel audio streamed from the PC.
 
 ---
 
-## 1.1. LG HT306 Mainboard Audio IC Chain
+## 2.1. LG HT306 Mainboard Audio IC Chain
 
 According to the official LG HT306 *Service Manual*, signal processing across the mainboard is handled by three primary integrated circuits:
 
@@ -20,7 +20,7 @@ According to the official LG HT306 *Service Manual*, signal processing across th
 
 ---
 
-## 1.2. Anatomy of the 5 SMD Series Damping Resistors (*No Trace Cutting*)
+## 2.2. Anatomy of the 5 SMD Series Damping Resistors (*No Trace Cutting*)
 
 On the LG HT306 PCB, the digital I2S lines running between the output pins of **`IC501 (MediaTek MT1389MH)`** and the input pins of **`IC602 (Pulsus PS9850)`** are bridged exclusively by **a single SMD series resistor (`33 Ω – 100 Ω` damping resistor) per line**. There are no active buffers, switches, or level shifters in between, as both ICs operate on native **`3.3V CMOS`** logic.
 
@@ -76,7 +76,7 @@ flowchart LR
 
 ---
 
-## 1.3. Why `AUX` Mode & *"2 to 5.1 (`PLII`)"* / Stock EQ Never Interfere with PC 5.1
+## 2.3. Why `AUX` Mode & *"2 to 5.1 (`PLII`)"* / Stock EQ Never Interfere with PC 5.1
 
 Inside the LG HT306 mainboard, audio processing tasks are strictly partitioned between **two separate chips**:
 
@@ -122,14 +122,14 @@ flowchart LR
 
 ---
 
-## 1.4. Temporary Bench-Testing Procedure (Direct Injection Without `SN74LVC244A` Buffer)
+## 2.4. Temporary Bench-Testing Procedure (Direct Injection Without `SN74LVC244A` Buffer)
 
 > [!WARNING]
 > The procedure outlined below is strictly intended for initial bench verification (smoke test / audio sanity check) to verify all 6 audio channels produce sound before soldering the buffer protection circuitry. This method is **NOT RECOMMENDED** for permanent daily use inside an enclosed chassis.
 
 Direct injection without the `SN74LVC244A` buffer IC can be executed safely on the bench **PROVIDED THAT** the power sequencing rules are strictly enforced and series damping resistors are retained.
 
-### 1.4.1. Mandatory Bench Prerequisites
+### 2.4.1. Mandatory Bench Prerequisites
 1. **Series Resistors Are Strictly Required:**
    - Lines `GP2..GP6` **must** pass through series resistors of **`33 Ω – 100 Ω`** (never use a bare `0 Ω` jumper wire). Resistors of `47 Ω` (for clocks) and `100 Ω` (for data) match the factory values on the LG board and suppress high-frequency ringing while limiting current during brief sequencing errors.
 2. **Short Wiring:**
@@ -141,13 +141,13 @@ Direct injection without the `SN74LVC244A` buffer IC can be executed safely on t
 5. **Pins Left Disconnected (`NC`):**
    - `GP7` (`ADATA3`), `GP8` (`MUX`), and `GP9` (`REMOCON`) **must remain disconnected (NC)** during initial direct injection.
 
-### 1.4.2. Why Power Sequencing Must Never Be Inverted
+### 2.4.2. Why Power Sequencing Must Never Be Inverted
 In the current firmware implementation ([main.c](file:///e:/Project/HomeTheather/firmware/src/main.c#L154-L155) & [i2s_engine.c](file:///e:/Project/HomeTheather/firmware/src/i2s_engine.c#L257-L260)):
 * The moment the USB Type-C connector is plugged into a PC, the `PIO0_SM0` state machine **immediately starts running**.
 * Even when no audio is playing from the host PC (transmitting `g_silence_block`), **`GP2` (`LRCK`, 96 kHz)** and **`GP3` (`BCK`, 6.144 MHz)** continuously toggle between `0 V ↔ 3.3 V`.
 * If the HT306 is powered off or in Standby (`VCC33 = 0 V`), the `3.3 V` pulses on `GP2/GP3` will flow across the internal ESD protection diodes of `IC602 (Pulsus PS9850)` into the unpowered `VCC33` rail (*parasitic back-powering*), exposing the chip to out-of-spec partial-power stress.
 
-### 1.4.3. Strict Manual Power Sequencing Table
+### 2.4.3. Strict Manual Power Sequencing Table
 
 | Operational Phase | Required Manual Step Sequence (STRICT DISCIPLINE) | System Status |
 | :--- | :--- | :--- |
@@ -155,7 +155,7 @@ In the current firmware implementation ([main.c](file:///e:/Project/HomeTheather
 | **POWER-ON Sequence** | **1.** Plug in the HT306 220V AC mains plug.<br>**2.** Press **Power ON** on the HT306 front panel / remote and switch function to **`AUX`**.<br>**3.** Wait **2–3 seconds** for the `VCC33` rail to stabilize at `3.28 V`, `IC101 MICOM` to finish booting `IC602`, and output relays to engage.<br>**4.** Set master volume low (`VOL 3–5`) and select EQ `NATURAL` or `PLII MOVIE`.<br>**5.** **NOW PLUG IN THE `RP2350-Zero` USB CABLE TO THE PC**.<br>**6.** Launch the PC playback application (JRiver / test sweep) and run a channel-by-channel audio test. | `VCC33` rail is powered (`3.28 V`), `IC602` safely receives clock and data with zero leakage current. |
 | **POWER-OFF Sequence** | **1.** Stop audio playback on the host PC.<br>**2.** **UNPLUG THE `RP2350-Zero` USB CABLE FROM THE PC FIRST** (verify onboard LED is completely dark).<br>**3.** **THEN POWER OFF OR PUT THE HT306 INTO STANDBY**.<br>**4.** Unplug the 220V AC mains if testing is concluded. | I2S signal lines return to `0 V` before the HT306 `VCC33` rail drops to `0 V`. |
 
-### 1.4.4. Limitations & Why Protection is Mandatory for Daily Use
+### 2.4.4. Limitations & Why Protection is Mandatory for Daily Use
 This direct method is strictly a **temporary testing bridge**. Active hardware isolation (`SN74LVC244A`) or firmware sensing (`GP10 VCC33 Sense`) remains mandatory before installing the unit permanently:
 1. **Mains Blackouts:** If household AC power drops while a laptop (on battery) or PC (on UPS) remains running, the HT306 `VCC33` drops to `0 V` while the RP2350 continues pumping active I2S clocks into `IC602`.
 2. **PC Sleep / Hibernate / Restart:** Power state transitions on the PC can leave pins floating or HT306 unpowered while USB VBUS remains active.

@@ -4,10 +4,10 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: RP2350-Zero](https://img.shields.io/badge/MCU-Waveshare%20RP2350--Zero-purple.svg)](https://www.waveshare.com/rp2350-zero.htm)
-[![Audio: 96kHz 24-bit 5.1](https://img.shields.io/badge/Audio-96kHz%20%2F%2024--bit%205.1%20Bit--Perfect-success.svg)](docs/02_Lossless_96kHz_Codec_Specification.id.md)
-[![Target DSP: Pulsus PS9850](https://img.shields.io/badge/DSP-Pulsus%20PS9850%20(IC602)-orange.svg)](docs/01_Hardware_Architecture_and_Mod_Guide.id.md)
-[![Hardware: LG HT306 Verified](https://img.shields.io/badge/Hardware-LG%20HT306%20Terverifikasi%20(6--Ch%2048%2F96kHz)-2ea44f.svg)](docs/07_Complete_Architecture_and_Topology.id.md)
-[![Tests: 100% Passing](https://img.shields.io/badge/Verification-100%25%20Bit--Exact-brightgreen.svg)](docs/04_Build_Flash_and_JRiver_Setup.id.md)
+[![Audio: 96kHz 24-bit 5.1](https://img.shields.io/badge/Audio-96kHz%20%2F%2024--bit%205.1%20Bit--Perfect-success.svg)](docs/05_Lossless_Codec_Specification.id.md)
+[![Target DSP: Pulsus PS9850](https://img.shields.io/badge/DSP-Pulsus%20PS9850%20(IC602)-orange.svg)](docs/02_Hardware_Architecture_and_Mod_Guide.id.md)
+[![Hardware: LG HT306 Verified](https://img.shields.io/badge/Hardware-LG%20HT306%20Terverifikasi%20(6--Ch%2048%2F96kHz)-2ea44f.svg)](docs/01_System_Architecture_and_Topology.id.md)
+[![Tests: 100% Passing](https://img.shields.io/badge/Verification-100%25%20Bit--Exact-brightgreen.svg)](docs/08_Build_Flash_and_Host_Setup.id.md)
 
 > [!TIP]
 > **Integrasi Hardware Terverifikasi (`v1.0.0-ht306-integrated`):** Pengujian fisik langsung pada mainboard **LG HT306 (`EAX63554302`)** (`IC602 Pulsus PS9850`) telah berhasil dengan **seluruh 6 speaker diskrit (`FL, FR, C, LFE, SL, SR`) terkonfirmasi akurat 100%** melalui Direct-I2S (`48 kHz` / `96 kHz`), WinUSB *asynchronous* **8-slot**, **Codec Lossless Adaptif Multi-Tahap + Hybrid ABR (`<= 960 KB/s`)**, dan *Hysteretic PLL / Integer Clock Lock*.
@@ -77,9 +77,10 @@ flowchart LR
 4. **Mainboard LG HT306:** Sinyal I2S masuk ke `Pad B` dari 5 resistor seri menuju **`IC602 (Pulsus PS9850)`**, diolah oleh **69-Band Hardware EQ** bawaan LG (yang dikontrol oleh `MT1389MH` via `I2C` pada mode `AUX`), lalu diperkuat oleh **`TI TAS5352`** langsung ke 6 speaker fisik.
 
 > 📖 **Dokumentasi Detail & Mendalam:**
-> * Untuk rincian alur audio khusus JRiver, pencegahan bentrok *WASAPI Exclusive*, dan panduan awam, lihat **[06_JRiver_Audio_Data_Topology.id.md](docs/06_JRiver_Audio_Data_Topology.id.md)**.
-> * Untuk arsitektur perangkat keras lengkap, proteksi kelistrikan *Anti-Backpowering*, dan pembagian skematik PCB, lihat **[07_Complete_Architecture_and_Topology.id.md](docs/07_Complete_Architecture_and_Topology.id.md)**.
-> * Untuk inspirasi proyek dan daftar lengkap stack teknologi yang digunakan, lihat **[08_Credits_and_Acknowledgments.id.md](docs/08_Credits_and_Acknowledgments.id.md)**.
+> * Untuk arsitektur perangkat keras lengkap, proteksi kelistrikan *Anti-Backpowering*, dan pembagian skematik PCB, lihat **[01_System_Architecture_and_Topology.id.md](docs/01_System_Architecture_and_Topology.id.md)**.
+> * Untuk rincian alur audio & DSP PC, pencegahan bentrok *WASAPI Exclusive*, dan panduan awam, lihat **[04_PC_Audio_DSP_and_Player_Topology.id.md](docs/04_PC_Audio_DSP_and_Player_Topology.id.md)**.
+> * Untuk spesifikasi codec lossless & filter pengaman bandwidth Hybrid ABR, lihat **[05_Lossless_Codec_Specification.id.md](docs/05_Lossless_Codec_Specification.id.md)** dan **[06_Adaptive_ABR_and_Safety_Filters.id.md](docs/06_Adaptive_ABR_and_Safety_Filters.id.md)**.
+> * Untuk inspirasi proyek dan daftar lengkap stack teknologi yang digunakan, lihat **[09_Credits_and_Acknowledgments.id.md](docs/09_Credits_and_Acknowledgments.id.md)**.
 
 ---
 
@@ -112,24 +113,30 @@ cmake -B pc_stream_app/build -S pc_stream_app -G Ninja -DCMAKE_BUILD_TYPE=Releas
 cmake --build pc_stream_app/build -j
 ```
 * **Cara Flash:** Tahan tombol **`BOOT`** pada `RP2350-Zero` saat mencolokkan USB Type-C ke PC, lalu salin file **`firmware/build/ht306_rp2350_zero.uf2`** ke drive **`RP2350`** yang muncul.
-* **Panduan Toolchain & `PATH` Lengkap:** Lihat **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)** untuk setup `PATH` Windows (`w64devkit` / `.pico-sdk`), unit test C/C++, dan pengaturan `VB-Cable` 96 kHz.
+* **Panduan Toolchain & `PATH` Lengkap:** Lihat **[08_Build_Flash_and_Host_Setup.id.md](docs/08_Build_Flash_and_Host_Setup.id.md)** untuk setup `PATH` Windows (`w64devkit` / `.pico-sdk`), unit test C/C++, dan pengaturan `VB-Cable` 96 kHz.
 
 ---
 
 ## 5. Dokumentasi Teknis Lengkap (`docs/`)
 
-Seluruh penjelasan teknis mendalam telah dipisahkan ke dalam modul bilingual tersendiri di direktori **[`docs/`](docs/)**:
+Dokumentasi teknis disusun secara terurut *top-down* (`01..09`) dalam format bilingual beserta Catatan Keputusan Arsitektur (`docs/decisions/`):
 
-| Dokumen | Isi Penjelasan Detail |
-| :--- | :--- |
-| 📄 **[01_Hardware_Architecture_and_Mod_Guide.id.md](docs/01_Hardware_Architecture_and_Mod_Guide.id.md)**<br>*(EN: [English Version](docs/01_Hardware_Architecture_and_Mod_Guide.md))* | Bedah chip mainboard LG HT306, anatomi **5 resistor seri SMD** (*no trace cutting*), serta alasan mengapa mode **`AUX`** & settingan **`2 to 5.1 (PLII)` / EQ Bawaan** tidak bentrok dengan sinyal 5.1 PC. |
-| 📄 **[02_Lossless_96kHz_Codec_Specification.id.md](docs/02_Lossless_96kHz_Codec_Specification.id.md)**<br>*(EN: [English Version](docs/02_Lossless_96kHz_Codec_Specification.md))* | **Codec Adaptif Multi-Tahap** (`Order 0/1/2/4`, Mid-Side, Skip Hening `0x7F`, *Fine-Shift* 1-bit `0..15`, *Packed Verbatim*) + **diagram Mermaid** alur kompresi & **Hybrid ABR (`VBV/EWMA/BBA/QPC`) + Mode Experiment**. |
-| 📄 **[03_PIO_4Lane_I2S_and_DualCore_DMA.id.md](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.id.md)**<br>*(EN: [English Version](docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md))* | Diagram timing **`i2s_multi.pio`**, DMA Ping-Pong `copy_to_ram` SRAM, **Fast-Refill (`16`) & Fade-In Q16**, serta **diagram Mermaid alur filter sinkronisasi hardware**. |
-| 📄 **[04_Build_Flash_and_JRiver_Setup.id.md](docs/04_Build_Flash_and_JRiver_Setup.id.md)**<br>*(EN: [English Version](docs/04_Build_Flash_and_JRiver_Setup.md))* | Panduan lengkap kompilasi **firmware (`.uf2`)** dan **aplikasi desktop PC (`ht306_desktop_app.exe`)**, cara *flash* ke `Waveshare RP2350-Zero`, unit test, serta pengaturan **JRiver Media Center (`DSP Studio`)**. |
-| 📄 **[05_PC_Audio_Bridge_PRD_and_Architecture.id.md](docs/05_PC_Audio_Bridge_PRD_and_Architecture.id.md)**<br>*(EN: [English Version](docs/05_PC_Audio_Bridge_PRD_and_Architecture.md))* | Dokumen Kebutuhan Produk (PRD) dan spesifikasi teknis arsitektur **Aplikasi Perantara Audio PC (`pc_stream_app`)** pada Windows 10/11. |
-| 📄 **[06_JRiver_Audio_Data_Topology.id.md](docs/06_JRiver_Audio_Data_Topology.id.md)**<br>*(EN: [English Version](docs/06_JRiver_Audio_Data_Topology.md))* | Topologi audio JRiver Media Center, dual-endpoint VB-Cable, **diagram Mermaid rantai lengkap filter DSP PC** (`Blackman Sinc`, `StudioSurroundShaper`, `Soft Limiter`, `Time-Alignment`, `Silence Gate`), serta pemetaan kode. |
-| 📄 **[07_Complete_Architecture_and_Topology.id.md](docs/07_Complete_Architecture_and_Topology.id.md)**<br>*(EN: [English Version](docs/07_Complete_Architecture_and_Topology.md))* | Arsitektur utuh sistem hardware & software, proteksi kelistrikan **Anti-Backpowering**, *state machine* urutan daya aman, serta pemetaan skematik PCB resmi. |
-| 📄 **[08_Credits_and_Acknowledgments.id.md](docs/08_Credits_and_Acknowledgments.id.md)**<br>*(EN: [English Version](docs/08_Credits_and_Acknowledgments.md))* | Dokumentasi sumber inspirasi proyek, latar belakang rekayasa balik (*upcycling*), serta daftar lengkap seluruh teknologi silikon, firmware, desktop, dan perkakas yang digunakan. |
+| Dokumen | Domain | Isi Penjelasan Detail |
+| :--- | :---: | :--- |
+| 📄 **[01_System_Architecture_and_Topology.id.md](docs/01_System_Architecture_and_Topology.id.md)**<br>*(EN: [English Version](docs/01_System_Architecture_and_Topology.md))* | Arsitektur & Kelistrikan | Arsitektur utuh hardware & software, proteksi kelistrikan **Anti-Backpowering** (`SN74LVC244A` vs `GP10` auto-Hi-Z), *state machine* urutan daya aman, serta skematik PCB resmi. |
+| 📄 **[02_Hardware_Architecture_and_Mod_Guide.id.md](docs/02_Hardware_Architecture_and_Mod_Guide.id.md)**<br>*(EN: [English Version](docs/02_Hardware_Architecture_and_Mod_Guide.md))* | Modifikasi Hardware | Bedah chip mainboard LG HT306, anatomi **5 resistor seri SMD** (*no trace cutting*), serta alasan mode **`AUX`** & settingan **`2 to 5.1 (PLII)` / EQ Bawaan** tidak bentrok dengan sinyal 5.1 PC. |
+| 📄 **[03_PC_Audio_Bridge_Architecture.id.md](docs/03_PC_Audio_Bridge_Architecture.id.md)**<br>*(EN: [English Version](docs/03_PC_Audio_Bridge_Architecture.md))* | PRD Aplikasi PC | Dokumen Kebutuhan Produk (PRD) dan spesifikasi arsitektur native C++17 / WebView2 **Aplikasi Perantara Audio PC (`pc_stream_app`)** pada Windows 10/11. |
+| 📄 **[04_PC_Audio_DSP_and_Player_Topology.id.md](docs/04_PC_Audio_DSP_and_Player_Topology.id.md)**<br>*(EN: [English Version](docs/04_PC_Audio_DSP_and_Player_Topology.md))* | DSP Audio & Pemutar | Topologi audio Windows/JRiver, dual-endpoint VB-Cable, **rantai filter DSP PC** (`Blackman Sinc`, `Micro-ASRC`, `StudioSurroundShaper`, `Soft Limiter`, `Time-Alignment`, `Silence Gate`), & peta kode. |
+| 📄 **[05_Lossless_Codec_Specification.id.md](docs/05_Lossless_Codec_Specification.id.md)**<br>*(EN: [English Version](docs/05_Lossless_Codec_Specification.md))* | Protokol Codec | **Codec Adaptif Multi-Tahap** (`16-in-24`, `Order 0/1/2/4`, Mid-Side, Skip Hening `0x7F`, *Fine-Shift* 1-bit `0..15`, *Packed Verbatim* `32..10b`) serta struktur paket 14-byte `CRC-8` (`48/96 kHz`). |
+| 📄 **[06_Adaptive_ABR_and_Safety_Filters.id.md](docs/06_Adaptive_ABR_and_Safety_Filters.id.md)**<br>*(EN: [English Version](docs/06_Adaptive_ABR_and_Safety_Filters.md))* | Pengaman Bandwidth | Pengendali laju **`AdaptiveUsbBudgetController` (`<= 960 KB/s`)**: 7 modul sub-filter (*Silence Gate*, *Mode Experiment*, *VBV*, *EWMA*, *RP2350 BBA*, *QPC TX Stall*, *TPDF + Uji Spekulatif*). |
+| 📄 **[07_RP2350_PIO_I2S_and_DualCore_DMA.id.md](docs/07_RP2350_PIO_I2S_and_DualCore_DMA.id.md)**<br>*(EN: [English Version](docs/07_RP2350_PIO_I2S_and_DualCore_DMA.md))* | Firmware RP2350 | Diagram timing **`i2s_multi.pio`**, DMA Ping-Pong `copy_to_ram` SRAM, **Fast-Refill (`16`) & Fade-In Q16**, serta mekanisme **Hysteretic PLL vs Integer Clock Lock**. |
+| 📄 **[08_Build_Flash_and_Host_Setup.id.md](docs/08_Build_Flash_and_Host_Setup.id.md)**<br>*(EN: [English Version](docs/08_Build_Flash_and_Host_Setup.md))* | Build & Setup | Panduan kompilasi **firmware (`.uf2`)** dan **aplikasi desktop (`ht306_desktop_app.exe`)**, flashing `RP2350-Zero`, unit test, `VB-Cable` 96 kHz, serta setup **JRiver `DSP Studio`**. |
+| 📄 **[09_Credits_and_Acknowledgments.id.md](docs/09_Credits_and_Acknowledgments.id.md)**<br>*(EN: [English Version](docs/09_Credits_and_Acknowledgments.md))* | Referensi & Kredit | Dokumentasi sumber inspirasi, latar belakang *upcycling*, daftar lengkap teknologi, kompatibilitas pemutar media, & lisensi MIT. |
+
+### Catatan Keputusan Arsitektur (`docs/decisions/`)
+* **[ADR-001](docs/decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.id.md)** *([EN](docs/decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.md))* — Pemilihan WinUSB Vendor Bulk *User-Space* Dibandingkan USB Audio Class 2.0 (UAC2) Bawaan.
+* **[ADR-002](docs/decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.id.md)** *([EN](docs/decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.md))* — Arsitektur Aplikasi Companion, Efisiensi Memori (`< 50 MB`), dan Isolasi Multi-Perangkat.
+* **[ADR-003](docs/decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.id.md)** *([EN](docs/decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md))* — Modernisasi Antarmuka Desktop via Native C++17 + Embedded WebView2 (`< 10 MB` RAM).
 
 ---
 

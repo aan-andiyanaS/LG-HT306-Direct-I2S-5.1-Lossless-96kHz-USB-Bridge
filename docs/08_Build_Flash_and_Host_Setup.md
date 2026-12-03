@@ -1,14 +1,14 @@
-# 4. Firmware Build (`.uf2`), PC Desktop App Build (`.exe`), RP2350-Zero Flashing, Testing, & JRiver Setup
+# 8. Firmware Build (`.uf2`), PC Desktop App Build (`.exe`), RP2350-Zero Flashing, Testing, & Host Setup
 
-🌐 **Language:** **English** | [Bahasa Indonesia](./04_Build_Flash_and_JRiver_Setup.id.md)
+🌐 **Language:** **English** | [Bahasa Indonesia](./08_Build_Flash_and_Host_Setup.id.md)
 
-[⬅️ Back to Main README](../README.md)
+[⬅️ Back to Main README](../README.md) · Previous: **[7. RP2350 PIO 4-Lane I2S & DMA](./07_RP2350_PIO_I2S_and_DualCore_DMA.md)** · Next: **[9. Credits & Acknowledgments](./09_Credits_and_Acknowledgments.md)**
 
-This document provides a step-by-step guide to compiling the **`Waveshare RP2350-Zero`** firmware (`.uf2`), flashing the board, building the native **PC Desktop Companion App (`ht306_desktop_app.exe`)**, running all automated verification test suites, and configuring **JRiver Media Center (`DSP Studio`)** for bit-perfect multichannel playback.
+This document provides a step-by-step guide to compiling the **`Waveshare RP2350-Zero`** firmware (`.uf2`), flashing the board, building the native **PC Desktop Companion App (`ht306_desktop_app.exe`)**, running all automated verification test suites, and configuring `VB-Cable` and **JRiver Media Center (`DSP Studio`)** for bit-perfect multichannel playback.
 
 ---
 
-## 4.1. Firmware Compilation (`.uf2`)
+## 8.1. Firmware Compilation (`.uf2`)
 
 ### Prerequisites
 * **Raspberry Pi Pico SDK** version **`2.0.0`** or higher (with native `RP2350` / `pico2` target support).
@@ -29,7 +29,7 @@ cmake --build firmware/build -j
 
 ---
 
-## 4.2. Flashing the `Waveshare RP2350-Zero`
+## 8.2. Flashing the `Waveshare RP2350-Zero`
 
 1. Press and hold down the tiny **`BOOT`** button on the `Waveshare RP2350-Zero`.
 2. Connect the board to your PC via a USB Type-C cable, then release the **`BOOT`** button.
@@ -40,7 +40,7 @@ cmake --build firmware/build -j
 
 ---
 
-## 4.3. Building the PC Desktop Companion App (`pc_stream_app/` → `ht306_desktop_app.exe`)
+## 8.3. Building the PC Desktop Companion App (`pc_stream_app/` → `ht306_desktop_app.exe`)
 
 ### Prerequisites
 * **Windows 10 / 11 (64-bit)** with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11).
@@ -68,7 +68,7 @@ cmake --build pc_stream_app/build -j
 
 ---
 
-## 4.4. Running Automated Tests & End-to-End Verification
+## 8.4. Running Automated Tests & End-to-End Verification
 
 ```powershell
 # 1. DSP, Resampler, Codec & ABR Controller unit tests (16 C++ suites)
@@ -119,7 +119,7 @@ python tests/verify_end_to_end.py
 
 ---
 
-## 4.5. JRiver Media Center (`DSP Studio`) Configuration
+## 8.5. JRiver Media Center (`DSP Studio`) Configuration
 
 To route discrete movie audio (**Dolby Digital AC-3, TrueHD, Atmos, DTS-HD MA**) and music accurately across the 6 physical HT306 speakers:
 
