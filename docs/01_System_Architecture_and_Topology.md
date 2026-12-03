@@ -1,14 +1,14 @@
-# 7. Complete System Architecture & End-to-End Topology (LG HT306 Direct-I2S)
+# 1. System Architecture & End-to-End Topology (`LG HT306 Direct-I2S`)
 
-🌐 **Language:** **English** | [Bahasa Indonesia](./07_Complete_Architecture_and_Topology.id.md)
+🌐 **Language:** **English** | [Bahasa Indonesia](./01_System_Architecture_and_Topology.id.md)
 
-[⬅️ Back to Main README](../README.md) | [Hardware & Mod Guide](./01_Hardware_Architecture_and_Mod_Guide.md) | [Codec 96 kHz](./02_Lossless_96kHz_Codec_Specification.md) | [PIO 4-Lane & DMA](./03_PIO_4Lane_I2S_and_DualCore_DMA.md) | [PC Audio Bridge PRD](./05_PC_Audio_Bridge_PRD_and_Architecture.md) | [JRiver Audio Topology](./06_JRiver_Audio_Data_Topology.md) | [Credits & Tech Stack](./08_Credits_and_Acknowledgments.md)
+[⬅️ Back to Main README](../README.md) · Next: **[2. Hardware Architecture & Mod Guide](./02_Hardware_Architecture_and_Mod_Guide.md)** · [PC Bridge](./03_PC_Audio_Bridge_Architecture.md) · [PC Audio DSP](./04_PC_Audio_DSP_and_Player_Topology.md) · [Codec Spec](./05_Lossless_Codec_Specification.md) · [ABR Safety Filters](./06_Adaptive_ABR_and_Safety_Filters.md) · [RP2350 PIO & DMA](./07_RP2350_PIO_I2S_and_DualCore_DMA.md)
 
-This document provides a comprehensive **end-to-end** overview of the entire system — covering Windows 10/11 host audio routing, USB transport on the `Waveshare RP2350-Zero`, the **Anti-Backpowering** electrical protection layer, and actual schematics of the **LG HT306PD (`EAX63554302`)** mainboard based on official *Service Manual* verification.
+This document provides the top-level **end-to-end architecture** of the entire system — covering Windows 10/11 host audio routing, USB transport on the `Waveshare RP2350-Zero`, the **Anti-Backpowering** electrical protection layer, and verified schematics of the **LG HT306PD (`EAX63554302`)** mainboard based on the official *Service Manual*.
 
 ---
 
-## 7.1. End-to-End System Topology (Hardware & Software Architecture)
+## 1.1. End-to-End System Topology (Hardware & Software Architecture)
 
 The following diagram maps the 6-channel audio signal flow (`FL, FR, C, LFE, SL, SR`), control/telemetry pathways, and power domain boundaries from the PC down to the 6 physical speakers:
 
@@ -18,17 +18,17 @@ flowchart TB
         direction TB
         APPS["Playback Apps\n(JRiver / Desktop)"] --> VDEV["VB-Cable Virtual Sink\n(48 / 96 kHz 5.1)"]
         APM["AudioPolicyManager\n(COM Endpoint Switch)"] -.->|"Config"| VDEV
-        VDEV --> CAP["AudioCapture\n(DSP Chain — Doc 06 §6.5)"] --> ENC["Adaptive Codec + ABR\n(Codec Guard — Doc 02)"] --> USBTX["UsbTransport (8-Slot)\n(EP 0x03 OUT / 0x83 IN)"]
+        VDEV --> CAP["AudioCapture\n(DSP Chain — Doc 04 §4.5)"] --> ENC["Adaptive Codec + ABR\n(Doc 05 & Doc 06)"] --> USBTX["UsbTransport (8-Slot)\n(EP 0x03 OUT / 0x83 IN)"]
         USBTX <-->|"Telemetry"| WEBUI["Hallmark Swiss Console\n(WebView2 6-Tab SPA)"]
     end
 
     subgraph MCU["2. WAVESHARE RP2350-ZERO (SRAM copy_to_ram)"]
         direction LR
-        TUSB["TinyUSB Stack\n(IRQ Prio 0 | 512B)"] --> REASM["Core 0: Reassembler\n& EP 0x83 Feedback"] --> Q1["g_packet_queue[64]"] --> UNPK["Core 1: Adaptive\nUnpacker (< 0.03 ms)"] --> Q2["g_pio_ring_buffer[128]"] --> DMA["Chained DMA\n(Sync — Doc 03 §3.4)"] --> PIO["PIO0_SM0\n(4-Lane I2S)"]
+        TUSB["TinyUSB Stack\n(IRQ Prio 0 | 512B)"] --> REASM["Core 0: Reassembler\n& EP 0x83 Feedback"] --> Q1["g_packet_queue[64]"] --> UNPK["Core 1: Adaptive\nUnpacker (< 0.03 ms)"] --> Q2["g_pio_ring_buffer[128]"] --> DMA["Chained DMA\n(Sync — Doc 07 §7.4)"] --> PIO["PIO0_SM0\n(4-Lane I2S)"]
         REASM -.->|"VU / Stats"| TUSB
     end
 
-    subgraph PROT["3. ANTI-BACKPOWERING ISOLATION (See §7.3)"]
+    subgraph PROT["3. ANTI-BACKPOWERING ISOLATION (See §1.3)"]
         direction TB
         OPT_IC["Hardware I_off Buffer\n(SN74LVC244A on VCC33)"]
         OPT_FW["Firmware GP10 Auto-Hi-Z\n(Zero-IC Fallback)"]
@@ -46,7 +46,7 @@ flowchart TB
 
 ---
 
-## 7.2. Mainboard Schematic Topology (`IC501` ↔ `IC201` ↔ `IC602` Injection Point)
+## 1.2. Mainboard Schematic Topology (`IC501` ↔ `IC201` ↔ `IC602` Injection Point)
 
 Based on official schematic verification from the *LG HT306PD Service Manual* (`MAIN & AMP (#1)` & `(#2)`), there are **two groups of series damping resistors** along the I2S signal traces. The resistors that **must be desoldered/lifted** are the five resistors directly in front of **`IC602` (`R648, R647, R631, R632, R633`)** so that the ADC **`IC201 (CS5346)`** remains safely isolated alongside `IC501`.
 
@@ -132,9 +132,9 @@ flowchart LR
 
 ---
 
-## 7.3. Electrical Topology, Power Domains, & Anti-Backpowering Protection
+## 1.3. Electrical Topology, Power Domains, & Anti-Backpowering Protection
 
-The diagram below highlights the root cause of *back-powering* (the `VCC33` rail drops to `0V` when HT306 is in Standby/Off while RP2350-Zero receives continuous `5V` from PC USB) and illustrates how two protection schemes prevent hardware damage:
+The diagram below highlights the root cause of *back-powering* (the `VCC33` rail drops to `0V` when HT306 is in Standby/Off while RP2350-Zero receives continuous `5V` from PC USB) alongside the two isolation mechanisms that prevent hardware damage:
 
 ### Power Domain Architecture (`PC Always-On` vs `HT306 Switched VCC33`)
 
@@ -156,26 +156,17 @@ flowchart LR
     GND_BUS["Star Ground: RP2350 GND <==> HT306 DGND"]
 ```
 
-#### Primary Scheme: Hardware `I_off` Buffer (`SN74LVC244A` — Recommended)
-
-```mermaid
-flowchart LR
-    RP_A["RP2350 GP2..GP6 (3.3V)"] -->|"Input A"| BUF["SN74LVC244A\n(Powered by VCC33)"]
-    VCC_A["HT306 VCC33 (C146+)"] -->|"Supply VCC"| BUF
-    BUF -->|"HT306 ON: Pass via 33R\nStandby (0V): Hi-Z (I_off)"| PS_A["IC602 Pins 4..8"]
-```
-
-#### Zero-IC Alternative: `GP10` Voltage Sense + Firmware Auto-Hi-Z
-
-```mermaid
-flowchart LR
-    VCC_B["HT306 VCC33"] --> DIV["10 kR Series +\n100 kR Pull-Down"] --> GP10["RP2350 GP10 In"]
-    GP10 -->|"LOW (0V): GP2..GP8 Hi-Z\nHIGH (3.3V): Delay 400ms -> PIO0 ON"| PS_B["IC602 Pins 4..8"]
-```
+### How Both Isolation Schemes Prevent `IC602` Back-Powering
+* **Primary Scheme — Hardware `I_off` Buffer (`SN74LVC244A`, Recommended):**
+  * Power the octal buffer IC exclusively from the **HT306 switched `VCC33` rail (`C146+`)**, not the PC's USB `3.3V`. Tie enable pins `1OE#` and `2OE#` to `GND`, route `RP2350` `GP2..GP6` to buffer inputs (`A`), and wire outputs (`Y`) through `33 Ω` series resistors to `IC602` Pins `4..8`.
+  * **Electrical behavior:** When HT306 is **ON (`VCC33 = 3.28V`)**, all 5 I2S signals pass with clean TTL/CMOS drive; when HT306 enters **Standby/Off (`VCC33 = 0V`)**, TI `SN74LVC244A` partial-power-down (`I_off`) circuitry puts all `Y` outputs into **true high-impedance isolation (`Hi-Z`)**, blocking any leakage current into the unpowered `IC602`.
+* **Zero-IC Alternative — `GP10` Voltage Sense + Firmware Auto-Hi-Z:**
+  * Sample `HT306 VCC33` through a resistive voltage divider (**`10 kΩ` series resistor** from `C146+` + **`100 kΩ` pull-down** to `GND`) connected to **`RP2350 GP10`** (protects `GP10` ESD diodes while yielding `~3.0V` logic `HIGH` when HT306 is ON and `0V` when Standby).
+  * **Firmware behavior:** While `GP10 == LOW`, firmware holds `GP2..GP8` in floating input state (`Hi-Z`) with the Blue LED lit. When `GP10` rises `HIGH`, firmware enforces a `400 ms` boot delay so `IC101` completes `I2C` initialization of `IC602` before switching `PIO0` active; returning to Standby immediately floats all pins back to `Hi-Z`.
 
 ---
 
-## 7.4. Safe Power Sequencing State Machine
+## 1.4. Safe Power Sequencing State Machine
 
 ```mermaid
 stateDiagram-v2
@@ -200,7 +191,7 @@ stateDiagram-v2
 
 ---
 
-## 7.5. Workbench Quick Reference Table (Pinout, Parts, & Test Points)
+## 1.5. Workbench Quick Reference Table (Pinout, Parts, & Test Points)
 
 | Line / Signal | Pin `RP2350-Zero` | Series Resistor | Original Component on PCB `EAX63554302` (Lifted) | Upstream Test Point (`Pad A`) | Target on `IC602 (PS9850)` (`Pad B`) |
 | :--- | :---: | :---: | :--- | :---: | :--- |
@@ -216,16 +207,16 @@ stateDiagram-v2
 
 ---
 
-## 7.6. Bench Testing Direct Injection Guidelines
+## 1.6. Bench Testing Direct Injection Guidelines
 
 For bench tests before the permanent `SN74LVC244A` buffer circuit is installed, direct connections from `GP2..GP6` to `Pad B` can be safely conducted under strict rules:
 
-### 7.6.1. Wiring Rules & Series Damping Resistors
+### 1.6.1. Wiring Rules & Series Damping Resistors
 * **Mandatory Series Resistors:** Always insert **`33 Ω – 100 Ω`** damping resistors between `GP2..GP6` and `Pad B` (e.g., `47 Ω` for clocks `GP2/GP3` and `100 Ω` for data lines `GP4..GP6`). Never use raw `0 Ω` wire.
 * **Short Leads:** Keep wire lengths uniform and **≤ 10 cm**.
 * **GND Connection First:** Solder the `GND` line between `RP2350-Zero` and HT306 `DGND` prior to connecting any signal wires.
 
-### 7.6.2. Strict Manual Power-On / Power-Off Sequence
+### 1.6.2. Strict Manual Power-On / Power-Off Sequence
 Because the `PIO0` engine on the RP2350 begins outputting active `3.3V` clock signals as soon as it is plugged into the PC, the following sequence **must be obeyed without exception**:
 
 ```mermaid
@@ -254,13 +245,14 @@ sequenceDiagram
 
 ---
 
-## 7.7. Complete Protection & Signal Filtering Map (Cross-Document Guide)
+## 1.7. Complete Protection & Signal Filtering Map (Cross-Document Guide)
 
-Every subsystem in the repository enforces dedicated filters and safety gates at its boundary. For step-by-step Mermaid flowcharts and parameter breakdowns of each filtering stage, consult the module specifications:
+Every subsystem in the repository enforces dedicated filters and safety gates at its boundary. For parameter breakdowns and architecture details per subsystem, consult:
 
 | Domain Layer | Protection & Filtering Pipelines Covered | Detailed Documentation |
 | :--- | :--- | :--- |
-| **PC Audio DSP Chain** | Format normalization (`1.0..7.1 -> 5.1`), 64-phase Polyphase Blackman Sinc + Closed-Loop `EP 0x83` Micro-ASRC, `StudioSurroundShaper` Butterworth biquads (`24 Hz / 110 Hz / 120 Hz / 6.5 kHz / 12 kHz`) + `15 ms` Haas delay, `ApplyOutputTopology` fold-down, `tanh()` Soft Limiter (`0.85 -> 0.9885`), Time-Alignment (`0..25 ms`), Lip-Sync (`0..200 ms`), Silence Gate (`~600 ms`). | [06. JRiver Audio Topology §6.5](./06_JRiver_Audio_Data_Topology.md#65-complete-pc-audio-dsp--safety-filter-pipeline-pc_stream_app) |
-| **Lossless Codec & USB Bandwidth Guard** | **Adaptive Multi-Stage** compression (`0x7F` Silent Skip, Pairwise Mid-Side, `0..15` 1-bit Fine-Shift, Packed Verbatim `32..10b`) paired with **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1,040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), TPDF dither, `16-bit` safe floor, `1,500 ms` hold, and **Mode Experiment (`1..24 bit`)**. | [02. Lossless 96 kHz Codec §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.md#25-lossless-safety-filter-pipeline-adaptiveusbbudgetcontroller-hybrid-abr--experiment-mode) |
-| **RP2350 Hardware Sync & Wakeup Filters** | `0xA55A` + `CRC-8` streaming reassembly, Prefill (`64`) vs Underrun Fast-Refill (`16`), `Q16` 48-sample wakeup fade-in ramp, `g_silence_block` zero fallback, and Dual Clock Drift Filter (`Hysteretic PLL` vs `Integer Clock Lock` `147.428571 MHz`). | [03. PIO 4-Lane I2S & DMA §3.4](./03_PIO_4Lane_I2S_and_DualCore_DMA.md#34-hardware-synchronization--protection-filter-flow-rp2350-zero) |
-| **Electrical & Power Isolation** | Hardware `I_off` Buffer (`SN74LVC244A` powered by `VCC33`) and Zero-IC `GP10` Voltage Sense (`10 kΩ / 100 kΩ` auto-Hi-Z), stopping `3.3 V` USB back-powering into `IC602` when HT306 is off. | [07. Complete Topology §7.3 & §7.4](./07_Complete_Architecture_and_Topology.md#73-electrical-topology-power-domains--anti-backpowering-protection) |
+| **PC Audio DSP Chain** | Format normalization (`1.0..7.1 -> 5.1`), 64-phase Polyphase Blackman Sinc + Closed-Loop `EP 0x83` Micro-ASRC, `StudioSurroundShaper` Butterworth biquads (`24 Hz / 110 Hz / 120 Hz / 6.5 kHz / 12 kHz`) + `15 ms` Haas delay, `ApplyOutputTopology` fold-down, `tanh()` Soft Limiter (`0.85 -> 0.9885`), Time-Alignment (`0..25 ms`), Lip-Sync (`0..200 ms`), Silence Gate (`~600 ms`). | [04. PC Audio DSP & Player Topology §4.5](./04_PC_Audio_DSP_and_Player_Topology.md#45-complete-pc-audio-dsp--safety-filter-pipeline-pc_stream_app) |
+| **Lossless Codec Protocol** | **Adaptive Multi-Stage** compression (`16-in-24` auto-shift, `0x7F` Silent Skip, Pairwise Mid-Side, `0..15` 1-bit Fine-Shift, `Order-4/1/2/0` predictors, Escaped Golomb-Rice + `CRC-8`, Packed Verbatim `32..10b`). | [05. Lossless Codec Specification §5.3](./05_Lossless_Codec_Specification.md#53-multi-stage-encoder-pipeline-order-4120-shift-mid-side--verbatim-guard) |
+| **USB Bandwidth Safety Filters (Hybrid ABR)** | **7 Sub-Filter Safety Pipeline**: Silence Gate (`~600 ms`) & Wake Grace (`250 ms`), Experiment Mode (`1..24 bit`), **VBV Leaky-Bucket** (`960 KB/s`), **Slow EWMA** (`1,040 KB/s`), **RP2350 BBA** (`EP 0x83`), **WinUSB QPC TX Stall**, TPDF Dither, `16-bit` floor, & `1,500 ms` Speculative Probe. | [06. Adaptive ABR & Safety Filters §6.2–§6.3](./06_Adaptive_ABR_and_Safety_Filters.md#62-unified-sensor-arbitration--bit-depth-state-machine) |
+| **RP2350 Hardware Sync & Wakeup Filters** | `0xA55A` + `CRC-8` streaming reassembly, Prefill (`64`) vs Underrun Fast-Refill (`16`), `Q16` 48-sample wakeup fade-in ramp, `g_silence_block` zero fallback, and Dual Clock Drift Filter (`Hysteretic PLL` vs `Integer Clock Lock` `147.428571 MHz`). | [07. RP2350 PIO I2S & DMA §7.4](./07_RP2350_PIO_I2S_and_DualCore_DMA.md#74-hardware-synchronization--protection-filter-mechanics-rp2350-zero) |
+| **Electrical & Power Isolation** | Hardware `I_off` Buffer (`SN74LVC244A` powered by `VCC33`) and Zero-IC `GP10` Voltage Sense (`10 kΩ / 100 kΩ` auto-Hi-Z), stopping `3.3 V` USB back-powering into `IC602` when HT306 is off. | [01. System Topology §1.3 & §1.4](#13-electrical-topology-power-domains--anti-backpowering-protection) |

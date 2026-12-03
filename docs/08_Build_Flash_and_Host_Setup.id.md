@@ -1,14 +1,14 @@
-# 4. Panduan Build Firmware (`.uf2`), Build Aplikasi Desktop PC (`.exe`), Flashing `RP2350-Zero`, Pengujian, & Setup JRiver
+# 8. Panduan Build Firmware (`.uf2`), Aplikasi Desktop PC (`.exe`), Flashing `RP2350-Zero`, Pengujian, & Setup Host
 
-🌐 **Bahasa:** [English](./04_Build_Flash_and_JRiver_Setup.md) | **Bahasa Indonesia**
+🌐 **Bahasa:** [English](./08_Build_Flash_and_Host_Setup.md) | **Bahasa Indonesia**
 
-[⬅️ Kembali ke README Utama](../README.id.md)
+[⬅️ Kembali ke README Utama](../README.id.md) · Sebelumnya: **[7. PIO 4-Lane & DMA RP2350](./07_RP2350_PIO_I2S_and_DualCore_DMA.id.md)** · Berikutnya: **[9. Kredit & Stack Teknologi](./09_Credits_and_Acknowledgments.id.md)**
 
-Dokumen ini berisi panduan langkah demi langkah untuk mengompilasi firmware **`Waveshare RP2350-Zero`** (`.uf2`), mem-*flash* papan, membangun **Aplikasi Desktop Companion PC (`ht306_desktop_app.exe`)**, menjalankan seluruh suite verifikasi, serta mengonfigurasi **JRiver Media Center (`DSP Studio`)**.
+Dokumen ini berisi panduan langkah demi langkah untuk mengompilasi firmware **`Waveshare RP2350-Zero`** (`.uf2`), mem-*flash* papan, membangun **Aplikasi Desktop Companion PC (`ht306_desktop_app.exe`)**, menjalankan seluruh suite verifikasi, serta mengonfigurasi `VB-Cable` dan **JRiver Media Center (`DSP Studio`)**.
 
 ---
 
-## 4.1. Kompilasi Firmware (`.uf2`)
+## 8.1. Kompilasi Firmware (`.uf2`)
 
 ### Prasyarat
 * **Raspberry Pi Pico SDK** versi **`2.0.0`** atau lebih baru (mendukung arsitektur `RP2350` / `pico2`).
@@ -29,7 +29,7 @@ cmake --build firmware/build -j
 
 ---
 
-## 4.2. Flash ke Papan `Waveshare RP2350-Zero`
+## 8.2. Flash ke Papan `Waveshare RP2350-Zero`
 
 1. Tekan dan tahan tombol **`BOOT`** kecil pada papan `Waveshare RP2350-Zero`.
 2. Hubungkan kabel USB Type-C ke PC, lalu lepaskan tombol **`BOOT`**.
@@ -40,7 +40,7 @@ cmake --build firmware/build -j
 
 ---
 
-## 4.3. Kompilasi Aplikasi Desktop PC (`pc_stream_app/` → `ht306_desktop_app.exe`)
+## 8.3. Kompilasi Aplikasi Desktop PC (`pc_stream_app/` → `ht306_desktop_app.exe`)
 
 ### Prasyarat
 * **Windows 10 / 11 (64-bit)** dengan **Microsoft Edge WebView2 Runtime** (sudah terpasang bawaan di Windows 11).
@@ -68,7 +68,7 @@ cmake --build pc_stream_app/build -j
 
 ---
 
-## 4.4. Menjalankan Pengujian & Verifikasi Otomatis
+## 8.4. Menjalankan Pengujian & Verifikasi Otomatis
 
 ```powershell
 # 1. Unit test DSP, Resampler, Codec & ABR Controller (16 suite C++)
@@ -119,7 +119,7 @@ python tests/verify_end_to_end.py
 
 ---
 
-## 4.5. Konfigurasi JRiver Media Center (`DSP Studio`)
+## 8.5. Konfigurasi JRiver Media Center (`DSP Studio`)
 
 Agar pemisahan kanal film (**Dolby Digital AC-3, TrueHD, Atmos, DTS-HD**) dan musik terpetakan secara presisi ke 6 speaker LG HT306:
 

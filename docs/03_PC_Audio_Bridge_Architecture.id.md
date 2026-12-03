@@ -1,16 +1,16 @@
-# PRD & Arsitektur Teknis: Aplikasi Jembatan Audio PC (HT306 PC Audio Bridge Companion)
+# 3. PRD & Arsitektur Teknis: Aplikasi Jembatan Audio PC (`HT306 PC Audio Bridge Companion`)
 
-🌐 **Bahasa:** [English](./05_PC_Audio_Bridge_PRD_and_Architecture.md) | **Bahasa Indonesia**
+🌐 **Bahasa:** [English](./03_PC_Audio_Bridge_Architecture.md) | **Bahasa Indonesia**
 
-[⬅️ Kembali ke README Utama](../README.id.md) | [Hardware & Mod Guide](./01_Hardware_Architecture_and_Mod_Guide.id.md) | [Codec 96 kHz](./02_Lossless_96kHz_Codec_Specification.id.md) | [PIO 4-Lane & DMA](./03_PIO_4Lane_I2S_and_DualCore_DMA.id.md) | [Topologi Audio JRiver](./06_JRiver_Audio_Data_Topology.id.md) | [Arsitektur Utuh](./07_Complete_Architecture_and_Topology.id.md) | [Kredit & Stack Teknologi](./08_Credits_and_Acknowledgments.id.md)
+[⬅️ Kembali ke README Utama](../README.id.md) · Sebelumnya: **[2. Arsitektur Hardware & Panduan Modifikasi](./02_Hardware_Architecture_and_Mod_Guide.id.md)** · Berikutnya: **[4. Topologi DSP Audio PC & Pemutar](./04_PC_Audio_DSP_and_Player_Topology.id.md)**
 
 > [!NOTE]
 > **Evolusi Implementasi Host PC:**
-> Dokumen PRD ini mendefinisikan spesifikasi kebutuhan awal dan arsitektur logis bridge audio menggunakan prototipe Python (`pc_streamer/`). Pada rilis produksi saat ini, host desktop companion telah berevolusi menjadi aplikasi native C++17 berkinerja tinggi dengan antarmuka WebView2 (`pc_stream_app/`), sebagaimana tercatat pada [ADR-003](./decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.id.md), [06. Topologi Audio JRiver](./06_JRiver_Audio_Data_Topology.id.md), dan [07. Arsitektur Utuh & Topologi Lengkap](./07_Complete_Architecture_and_Topology.id.md).
+> Dokumen PRD ini mendefinisikan spesifikasi kebutuhan awal dan arsitektur logis bridge audio menggunakan prototipe Python (`pc_streamer/`). Pada rilis produksi saat ini, host desktop companion telah berevolusi menjadi aplikasi native C++17 berkinerja tinggi dengan antarmuka WebView2 (`pc_stream_app/`), sebagaimana tercatat pada [ADR-003](./decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.id.md), [01. Arsitektur & Topologi Sistem](./01_System_Architecture_and_Topology.id.md), dan [04. Topologi DSP Audio PC](./04_PC_Audio_DSP_and_Player_Topology.id.md).
 
 ---
 
-## 1. Visi & Tujuan Produk (*Objective*)
+## 3.1. Visi & Tujuan Produk (*Objective*)
 
 Membangun aplikasi perantara audio berkinerja tinggi dan ultra-ringan di PC (**`HT306 Audio Bridge`**) untuk Windows 10/11 yang menjembatani audio sistem desktop (YouTube, Spotify, Game, Netflix) serta aplikasi pemutar musik audiophile (JRiver, Foobar2000, Tidal) menuju **LG HT306 Home Theater** melalui mikrokontroler **Waveshare RP2350-Zero** via pipa **WinUSB Bulk**.
 
@@ -22,7 +22,7 @@ Implementasi native USB Audio Class 2.0 (UAC2) pada USB Full-Speed (12 Mbps) men
 
 ---
 
-## 2. Arsitektur Sistem & Alur Data End-to-End
+## 3.2. Arsitektur Sistem & Alur Data End-to-End
 
 ```mermaid
 flowchart TD
@@ -31,8 +31,8 @@ flowchart TD
     end
 
     subgraph BRIDGE["2. HT306 PC Audio Bridge (pc_stream_app)"]
-        CAP["Penangkap WASAPI & Rantai DSP\n(Detail di Dokumen 06 §6.5)"]
-        ENC["Encoder Adaptif & Hybrid ABR\n(Detail di Dokumen 02 §2.3 & §2.5)"]
+        CAP["Penangkap WASAPI & Rantai DSP\n(Detail di Dokumen 04 §4.5)"]
+        ENC["Encoder Adaptif & Hybrid ABR\n(Detail di Dokumen 05 & Dokumen 06)"]
         USB_TX["8-Slot Async WinUSB TX\n(EP 0x03 OUT / EP 0x83 IN)"]
         MON["Klien Diagnostik Serial & Feedback"]
         UI["Konsol Swiss Hallmark WebView2\n(6 Tab + config.json)"]
@@ -45,7 +45,7 @@ flowchart TD
         EP["Endpoint USB Device\n(WinUSB + CDC ACM)"]
         C0["Core 0: USB RX & Reassembler 14B"]
         C1["Core 1: Dekoder Lossless SRAM"]
-        DMA["Chained Ping-Pong DMA\n(Detail di Dokumen 03 §3.4)"]
+        DMA["Chained Ping-Pong DMA\n(Detail di Dokumen 07 §7.4)"]
         PIO["Master I2S 4-Lane PIO0\n(48 / 96 kHz Exact Lock)"]
 
         USB_TX --> EP --> C0 --> C1 --> DMA --> PIO
@@ -60,7 +60,7 @@ flowchart TD
 
 ---
 
-## 3. Spesifikasi Fungsional (FR)
+## 3.3. Spesifikasi Fungsional (FR)
 
 ### FR-01: Mesin Penangkapan Audio Windows (WASAPI Engine)
 * **Mode yang Didukung:**
@@ -94,7 +94,7 @@ flowchart TD
 
 ---
 
-## 4. Tech Stack Produksi & Struktur Direktori (`pc_stream_app/`)
+## 3.4. Tech Stack Produksi & Struktur Direktori (`pc_stream_app/`)
 
 ### Tech Stack Produksi
 * **Host Native & Mesin Audio:** C++17 (`ht306_desktop_app.exe`), Win32 + COM (`ole32.dll` / `mmdeviceapi.h` / `audioclient.h`) pada utas **MMCSS `Pro Audio`** dengan pemakaian RAM rendah (`< 35 MB`).
@@ -121,7 +121,7 @@ pc_stream_app/
 
 ---
 
-## 5. Perintah Build & Verifikasi
+## 3.5. Perintah Build & Verifikasi
 
 ```powershell
 # 1. Konfigurasi & build Aplikasi Desktop Native C++17 (w64devkit / Ninja)
@@ -136,11 +136,11 @@ ctest --test-dir pc_stream_app/build --output-on-failure
 python tests/verify_end_to_end.py
 ```
 
-*(Lihat [04. Panduan Build, Flash & Setup JRiver](./04_Build_Flash_and_JRiver_Setup.id.md) untuk pengaturan `PATH` lengkap termasuk kompilasi firmware `arm-none-eabi-gcc` dan `test_lossless_codec`.)*
+*(Lihat [08. Panduan Build, Flash & Setup Host](./08_Build_Flash_and_Host_Setup.id.md) untuk pengaturan `PATH` lengkap termasuk kompilasi firmware `arm-none-eabi-gcc` dan `test_lossless_codec`.)*
 
 ---
 
-## 6. Standar Gaya Kode (*Code Style*)
+## 3.6. Standar Gaya Kode (*Code Style*)
 
 - **Clean Code:** Fungsi kecil yang melakukan satu hal pada satu tingkat abstraksi. Penamaan kata kerja untuk operasi, kata benda untuk objek status.
 - **Prinsip Ponytail:** Mengutamakan DLL bawaan sistem operasi Windows (`winusb.dll`, `ole32.dll`) sebelum menambah dependensi library berat pihak ketiga.
@@ -148,7 +148,7 @@ python tests/verify_end_to_end.py
 
 ---
 
-## 7. Batasan Kerja (*Boundaries*)
+## 3.7. Batasan Kerja (*Boundaries*)
 
 | Kategori | Aturan |
 | :--- | :--- |
@@ -158,7 +158,7 @@ python tests/verify_end_to_end.py
 
 ---
 
-## 8. Kriteria Keberhasilan (*Success Criteria*)
+## 3.8. Kriteria Keberhasilan (*Success Criteria*)
 
 1. **Zero PC Lag:** Menjalankan aplikasi bridge menghasilkan 0% stuttering UI Windows, nol lonjakan latensi DPC, dan 0 frame drop selama 2 jam pemutaran kontinyu.
 2. **Kemurnian Suara (Bit-Perfect):** Terverifikasi secara matematis dengan 0 bit error.

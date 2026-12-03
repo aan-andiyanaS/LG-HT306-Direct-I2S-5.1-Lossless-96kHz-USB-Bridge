@@ -1,6 +1,6 @@
 # Rencana Aplikasi PC Companion (HT306 Audio Bridge)
 
-Acuan: `docs/05_PC_Audio_Bridge_PRD_and_Architecture.md`, `docs/decisions/ADR-001_*`, `pc_streamer/design.md`, `pc_streamer/stitch_design_system_implementation/`.
+Acuan: `docs/03_PC_Audio_Bridge_Architecture.md`, `docs/decisions/ADR-001_*`, `pc_streamer/design.md`, `pc_streamer/stitch_design_system_implementation/`.
 
 ## Temuan Pra-Eksekusi (mengubah asumsi sebelumnya)
 

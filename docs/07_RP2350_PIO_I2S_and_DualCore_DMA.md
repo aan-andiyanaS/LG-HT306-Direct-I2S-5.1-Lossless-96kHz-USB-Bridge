@@ -1,14 +1,14 @@
-# 3. `PIO0` 4-Lane Synchronous I2S Engine & Dual-Core Wait-Free DMA Architecture
+# 7. `PIO0` 4-Lane Synchronous I2S Engine & Dual-Core Wait-Free DMA Architecture
 
-🌐 **Language:** **English** | [Bahasa Indonesia](./03_PIO_4Lane_I2S_and_DualCore_DMA.id.md)
+🌐 **Language:** **English** | [Bahasa Indonesia](./07_RP2350_PIO_I2S_and_DualCore_DMA.id.md)
 
-[⬅️ Back to Main README](../README.md)
+[⬅️ Back to Main README](../README.md) · Previous: **[6. Adaptive ABR & Safety Filters](./06_Adaptive_ABR_and_Safety_Filters.md)** · Next: **[8. Build, Flash & Host Setup](./08_Build_Flash_and_Host_Setup.md)**
 
 This document explains the inner workings of the multi-lane I2S signal generator in [`firmware/src/i2s_multi.pio`](../firmware/src/i2s_multi.pio), the hardware driver in [`firmware/src/i2s_engine.c`](../firmware/src/i2s_engine.c), and the Dual-Core Cortex-M33 orchestration in [`firmware/src/main.c`](../firmware/src/main.c).
 
 ---
 
-## 3.1. Precision Timing Sequence: `PIO0` 4-Lane Synchronous I2S (`i2s_multi.pio`)
+## 7.1. Precision Timing Sequence: `PIO0` 4-Lane Synchronous I2S (`i2s_multi.pio`)
 
 Unlike conventional stereo audio DACs that accept only a single data lane, the **`Pulsus PS9850` (`IC602`)** processor receives **3 synchronous parallel I2S data lanes (`ADATA0`, `ADATA1`, `ADATA2`)** sharing a common **`BCK`** and **`LRCK`**.
 
@@ -45,7 +45,7 @@ sequenceDiagram
 
 ---
 
-## 3.2. 4-Lane Bit-Interleaving (`ht306_interleave_4lanes_to_pio_words`)
+## 7.2. 4-Lane Bit-Interleaving (`ht306_interleave_4lanes_to_pio_words`)
 
 Because `out pins, 4` shifts 4 bits simultaneously from the *Output Shift Register* (`OSR`) to `GP4..GP7` on every bit clock, the function `ht306_interleave_4lanes_to_pio_words()` in [`i2s_engine.c`](../firmware/src/i2s_engine.c) groups bit $b \in \lbrace 31, \dots, 0 \rbrace$ from each channel into a 4-bit nibble:
 
@@ -58,7 +58,7 @@ Each audio sample ($1/F_s$) generates **8 32-bit words (`32 Bytes`)** inside the
 
 ---
 
-## 3.3. Dual-Core Orchestration & Wait-Free SPSC Chained Ping-Pong DMA
+## 7.3. Dual-Core Orchestration & Wait-Free SPSC Chained Ping-Pong DMA
 
 To deliver glitch-free audio without ever disabling global interrupts (`__disable_irq`):
 
@@ -106,23 +106,11 @@ flowchart LR
 
 ---
 
-## 3.4. Hardware Synchronization & Protection Filter Flow (`RP2350-Zero`)
+## 7.4. Hardware Synchronization & Protection Filter Mechanics (`RP2350-Zero`)
 
-To prevent buffer drops, transient clicks, or clock slippage inside the microcontroller, incoming packets pass through four deterministic hardware/firmware guard stages before reaching `IC602 (Pulsus PS9850)`:
+To prevent buffer drops, transient clicks, or clock slippage inside the microcontroller, every decoded block progresses deterministically from **USB Reassembly (`0xA55A` + `CRC-8`)** → **Core 1 Nibble Interleave** → **DMA Ring Prefill/Fast-Refill** → **Q16 Wakeup Fade-In** → **Dual Clock Lock Controller** before clocking out on `GP2..GP6`.
 
-### Main Protection & Sync Flow (`Overview`)
-
-```mermaid
-flowchart LR
-    U1["1. WinUSB Stream\n(EP 0x03 OUT)"] --> U2["2. Sync 0xA55A\n& CRC-8 Filter"]
-    U2 --> U3["3. Core 1 Unpack\n& 4-Lane Nibble"]
-    U3 --> U4["4. DMA Ring State\n(64 / 16 / Zero)"]
-    U4 --> U5["5. Q16 Fade-In\n(48-Frame Ramp)"]
-    U5 --> U6["6. Clock Controller\n(PLL / Int Lock)"]
-    U6 --> U7["7. PIO0_SM0\n(GP2..GP6 I2S)"]
-```
-
-#### Sub-Flow A: DMA Ring Buffer State, Fast-Refill (`16`) & Wakeup Fade-In (`Q16`)
+#### Ring Buffer State Machine (`Prefill 64`, `Fast-Refill 16` & `Q16` Fade-In)
 
 ```mermaid
 stateDiagram-v2
@@ -142,7 +130,7 @@ stateDiagram-v2
     UnderrunRecovery --> FadeInBlock: Q >= 16 Reached
 ```
 
-#### Sub-Flow B: Dual Clock Synchronization Logic (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
+#### Dual Clock Synchronization Logic (`Bit-Perfect PLL` vs `Micro-ASRC Lock`)
 
 ```mermaid
 flowchart TD

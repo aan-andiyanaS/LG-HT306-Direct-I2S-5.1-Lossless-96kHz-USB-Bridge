@@ -1,16 +1,16 @@
-# 7. Arsitektur Utuh & Topologi Lengkap Sistem LG HT306 Direct-I2S
+# 1. Arsitektur Utuh & Topologi Lengkap Sistem (`LG HT306 Direct-I2S`)
 
-🌐 **Bahasa:** [English](./07_Complete_Architecture_and_Topology.md) | **Bahasa Indonesia**
+🌐 **Bahasa:** [English](./01_System_Architecture_and_Topology.md) | **Bahasa Indonesia**
 
-[⬅️ Kembali ke README Utama](../README.id.md) | [Hardware & Mod Guide](./01_Hardware_Architecture_and_Mod_Guide.id.md) | [Codec 96 kHz](./02_Lossless_96kHz_Codec_Specification.id.md) | [PIO 4-Lane & DMA](./03_PIO_4Lane_I2S_and_DualCore_DMA.id.md) | [PC Audio Bridge PRD](./05_PC_Audio_Bridge_PRD_and_Architecture.id.md) | [Topologi Audio JRiver](./06_JRiver_Audio_Data_Topology.id.md) | [Kredit & Stack Teknologi](./08_Credits_and_Acknowledgments.id.md)
+[⬅️ Kembali ke README Utama](../README.id.md) · Berikutnya: **[2. Arsitektur Hardware & Panduan Modifikasi](./02_Hardware_Architecture_and_Mod_Guide.id.md)** · [PC Bridge](./03_PC_Audio_Bridge_Architecture.id.md) · [PC Audio DSP](./04_PC_Audio_DSP_and_Player_Topology.id.md) · [Spesifikasi Codec](./05_Lossless_Codec_Specification.id.md) · [Filter Pengaman ABR](./06_Adaptive_ABR_and_Safety_Filters.id.md) · [PIO & DMA RP2350](./07_RP2350_PIO_I2S_and_DualCore_DMA.id.md)
 
 Dokumen ini menyajikan gambaran **end-to-end** seluruh sistem — mulai dari aplikasi audio di Windows 10/11, transport USB pada `Waveshare RP2350-Zero`, lapisan proteksi **Anti-Backpowering**, hingga skematik aktual mainboard **LG HT306PD (`EAX63554302`)** berdasarkan verifikasi *Service Manual* resmi.
 
 ---
 
-## 7.1. Topologi Sistem Utuh (*End-to-End Hardware & Software Architecture*)
+## 1.1. Topologi Sistem Utuh (*End-to-End Hardware & Software Architecture*)
 
-Diagram berikut memetakan aliran sinyal audio 6-kanal (`FL, FR, C, LFE, SL, SR`), jalur kontrol/telemetri, dan batas pemisahan catu daya dari PC hingga ke 6 speaker.
+Diagram berikut memetakan aliran sinyal audio 6-kanal (`FL, FR, C, LFE, SL, SR`), jalur kontrol/telemetri, dan batas pemisahan catu daya dari PC hingga ke 6 speaker:
 
 ```mermaid
 flowchart TB
@@ -18,17 +18,17 @@ flowchart TB
         direction TB
         APPS["Aplikasi Pemutar\n(JRiver / Desktop)"] --> VDEV["VB-Cable Virtual Sink\n(48 / 96 kHz 5.1)"]
         APM["AudioPolicyManager\n(Switch Endpoint COM)"] -.->|"Kebijakan"| VDEV
-        VDEV --> CAP["AudioCapture\n(Rantai DSP — Dok. 06 §6.5)"] --> ENC["Codec Adaptif + ABR\n(Guard Codec — Dok. 02)"] --> USBTX["UsbTransport (8-Slot)\n(EP 0x03 OUT / 0x83 IN)"]
+        VDEV --> CAP["AudioCapture\n(Rantai DSP — Dok. 04 §4.5)"] --> ENC["Codec Adaptif + ABR\n(Dok. 05 & Dok. 06)"] --> USBTX["UsbTransport (8-Slot)\n(EP 0x03 OUT / 0x83 IN)"]
         USBTX <-->|"Telemetri"| WEBUI["Hallmark Swiss Console\n(WebView2 SPA 6-Tab)"]
     end
 
     subgraph MCU["2. WAVESHARE RP2350-ZERO (SRAM copy_to_ram)"]
         direction LR
-        TUSB["TinyUSB Stack\n(IRQ Prio 0 | 512B)"] --> REASM["Core 0: Reassembler\n& Umpan Balik EP 0x83"] --> Q1["g_packet_queue[64]"] --> UNPK["Core 1: Dekoder Adaptif\nSRAM (< 0,03 ms)"] --> Q2["g_pio_ring_buffer[128]"] --> DMA["Chained DMA\n(Sync — Dok. 03 §3.4)"] --> PIO["PIO0_SM0\n(4-Lane I2S)"]
+        TUSB["TinyUSB Stack\n(IRQ Prio 0 | 512B)"] --> REASM["Core 0: Reassembler\n& Umpan Balik EP 0x83"] --> Q1["g_packet_queue[64]"] --> UNPK["Core 1: Dekoder Adaptif\nSRAM (< 0,03 ms)"] --> Q2["g_pio_ring_buffer[128]"] --> DMA["Chained DMA\n(Sync — Dok. 07 §7.4)"] --> PIO["PIO0_SM0\n(4-Lane I2S)"]
         REASM -.->|"VU / Stats"| TUSB
     end
 
-    subgraph PROT["3. ISOLASI ANTI-BACKPOWERING (Lihat §7.3)"]
+    subgraph PROT["3. ISOLASI ANTI-BACKPOWERING (Lihat §1.3)"]
         direction TB
         OPT_IC["Buffer Hardware I_off\n(SN74LVC244A pada VCC33)"]
         OPT_FW["Firmware GP10 Auto-Hi-Z\n(Alternatif Zero-IC)"]
@@ -46,7 +46,7 @@ flowchart TB
 
 ---
 
-## 7.2. Topologi Skematik Mainboard (`IC501` ↔ `IC201` ↔ Titik Injeksi `IC602`)
+## 1.2. Topologi Skematik Mainboard (`IC501` ↔ `IC201` ↔ Titik Injeksi `IC602`)
 
 Berdasarkan verifikasi skematik *LG HT306PD Service Manual* (`MAIN & AMP (#1)` & `(#2)`), terdapat **dua kelompok resistor seri** di jalur I2S. Resistor yang **wajib diangkat** adalah lima resistor di sisi **`IC602` (`R648, R647, R631, R632, R633`)** agar ADC **`IC201 (CS5346)`** tetap terisolasi bersama `IC501`.
 
@@ -132,9 +132,9 @@ flowchart LR
 
 ---
 
-## 7.3. Topologi Kelistrikan, Domain Daya, & Mekanisme Anti-Backpowering
+## 1.3. Topologi Kelistrikan, Domain Daya, & Mekanisme Anti-Backpowering
 
-Diagram di bawah menjelaskan akar masalah *back-powering* (rel `VCC33` turun ke `0V` saat HT306 Standby/Mati sementara RP2350-Zero tetap mendapat `5V` dari USB PC) dan bagaimana dua mekanisme pengaman menutup celah tersebut.
+Diagram di bawah menjelaskan akar masalah *back-powering* (rel `VCC33` turun ke `0V` saat HT306 Standby/Mati sementara RP2350-Zero tetap mendapat `5V` dari USB PC) beserta dua mekanisme isolasi pengaman:
 
 ### Arsitektur Domain Daya (`PC Always-On` vs `VCC33 HT306 Switched`)
 
@@ -156,26 +156,17 @@ flowchart LR
     GND_BUS["Star Ground Wajib: RP2350 GND <==> HT306 DGND"]
 ```
 
-#### Skema Utama: IC Buffer Proteksi `I_off` (`SN74LVC244A` — Direkomendasikan)
-
-```mermaid
-flowchart LR
-    RP_A["RP2350 GP2..GP6 (3.3V)"] -->|"Input A"| BUF["SN74LVC244A\n(Catu Daya = VCC33)"]
-    VCC_A["VCC33 HT306 (C146+)"] -->|"Supply VCC"| BUF
-    BUF -->|"HT306 ON: Teruskan via 33R\nStandby (0V): Hi-Z Total (I_off)"| PS_A["Pin 4..8 IC602"]
-```
-
-#### Alternatif Zero-IC: Sensor Tegangan `GP10` + Firmware Auto-Hi-Z
-
-```mermaid
-flowchart LR
-    VCC_B["VCC33 HT306"] --> DIV["R Seri 10 kOhm +\nPull-Down 100 kOhm"] --> GP10["Pin Input GP10"]
-    GP10 -->|"LOW (0V): GP2..GP8 Hi-Z\nHIGH (3.3V): Tunda 400ms -> PIO0 ON"| PS_B["Pin 4..8 IC602"]
-```
+### Cara Kerja Kedua Skema Isolasi Anti-*Backpowering*
+* **Skema Utama — IC Buffer Proteksi `I_off` (`SN74LVC244A`, Direkomendasikan):**
+  * Catu daya IC buffer diambil khusus dari **rel `VCC33` milik HT306 (`C146+`)**, bukan dari regulator `3,3V` USB PC. Kedua pin *enable* `1OE#` dan `2OE#` diikat ke `GND`, jalur `GP2..GP6` RP2350 masuk ke pin input (`A`), lalu pin output (`Y`) diteruskan melalui resistor seri `33 Ω` menuju Pin `4..8` `IC602`.
+  * **Mekanisme kelistrikan:** Saat HT306 **ON (`VCC33 = 3,28V`)**, kelima sinyal I2S diteruskan bersih dengan level logika CMOS/TTL penuh; begitu HT306 **Standby/Mati (`VCC33 = 0V`)**, sirkuit *partial-power-down* (`I_off`) internal `SN74LVC244A` memaksa seluruh pin output `Y` masuk ke **isolasi impedansi tinggi (`Hi-Z`)**, mencegah arus bocor masuk ke `IC602` yang tidak berdaya.
+* **Alternatif Zero-IC — Sensor Tegangan `GP10` + Firmware Auto-Hi-Z:**
+  * Pantau rel `HT306 VCC33` lewat rangkaian pembagi tegangan (**resistor seri `10 kΩ`** dari `C146+` + **pull-down `100 kΩ`** ke `GND`) yang dihubungkan ke pin input **`GP10` RP2350** (membatasi arus dioda ESD dan menghasilkan `~3,0V` logika `HIGH` saat ON serta `0V` saat Standby).
+  * **Mekanisme firmware:** Selama `GP10 == LOW`, firmware menahan seluruh pin `GP2..GP8` pada kondisi input mengambang (`Hi-Z`) dengan LED Biru Standby. Saat `GP10` terbaca `HIGH`, firmware memberi jeda `400 ms` agar inisialisasi `I2C` `IC101` terhadap `IC602` rampung sebelum mengaktifkan `PIO0`; ketika daya kembali ke `0V`, pin langsung dikembalikan ke `Hi-Z`.
 
 ---
 
-## 7.4. Diagram State Operasional Aman (Power Sequencing)
+## 1.4. Diagram State Operasional Aman (*Power Sequencing*)
 
 ```mermaid
 stateDiagram-v2
@@ -200,7 +191,7 @@ stateDiagram-v2
 
 ---
 
-## 7.5. Tabel Referensi Cepat Meja Kerja (Pinout, Komponen, & Titik Ukur)
+## 1.5. Tabel Referensi Cepat Meja Kerja (Pinout, Komponen, & Titik Ukur)
 
 | Jalur / Sinyal | Pin `RP2350-Zero` | Resistor Proteksi | Komponen Asli PCB `EAX63554302` (Diangkat) | Test Point Hulu (`Pad A`) | Tujuan di `IC602 (PS9850)` (`Pad B`) |
 | :--- | :---: | :---: | :--- | :---: | :--- |
@@ -216,16 +207,16 @@ stateDiagram-v2
 
 ---
 
-## 7.6. Panduan Pengujian Meja Kerja Sementara (*Bench Testing Direct Injection*)
+## 1.6. Panduan Pengujian Meja Kerja Sementara (*Bench Testing Direct Injection*)
 
 Untuk pengujian awal sebelum rangkaian proteksi `SN74LVC244A` dipasang permanen, penyambungan langsung `GP2..GP6` ke `Pad B` dapat dijalankan secara aman dengan mengikuti panduan ketat berikut:
 
-### 7.6.1. Aturan Pengkabelan & Resistor Seri
+### 1.6.1. Aturan Pengkabelan & Resistor Seri
 * **Wajib Gunakan Resistor Seri:** Sisipkan resistor **`33 Ω – 100 Ω`** di antara pin `GP2..GP6` dan `Pad B` (misal: `47 Ω` untuk clock `GP2/GP3` dan `100 Ω` untuk data `GP4..GP6`). Jangan pernah menggunakan kawat jumper polos `0 Ω`.
 * **Kabel Pendek:** Panjang kawat jumper serabut maksimal **≤ 10 cm** dan seragam.
 * **GND Lebih Dahulu:** Solder `GND` `RP2350-Zero` ke `DGND` HT306 sebelum menghubungkan jalur sinyal.
 
-### 7.6.2. Urutan Daya Manual Wajib (*Manual Power Sequencing*)
+### 1.6.2. Urutan Daya Manual Wajib (*Manual Power Sequencing*)
 Karena mesin `PIO0` pada RP2350 memancarkan detak clock aktif `BCK/LRCK` (`3,3V`) begitu dicolok ke PC, urutan berikut **wajib dipatuhi tanpa boleh terbalik**:
 
 ```mermaid
@@ -254,13 +245,14 @@ sequenceDiagram
 
 ---
 
-## 7.7. Peta Lengkap Filter Pengaman & Pengolahan Sinyal (Indeks Lintas Dokumen)
+## 1.7. Peta Lengkap Filter Pengaman & Pengolahan Sinyal (Indeks Lintas Dokumen)
 
-Setiap lapisan sistem memiliki rangkaian filter pengaman dan sinkronisasi tersendiri. Untuk melihat diagram alur *Mermaid* lengkap beserta parameter teknis per bagian di masing-masing subsistem, rujuk bagian berikut:
+Setiap lapisan sistem memiliki rangkaian filter pengaman dan sinkronisasi tersendiri. Untuk rincian cara kerja beserta parameter teknis di masing-masing subsistem, rujuk dokumen berikut:
 
 | Lapisan Sistem | Cakupan Filter Pengaman & Pengolahan | Dokumen Teknis |
 | :--- | :--- | :--- |
-| **Rantai DSP Audio PC** | Normalisasi kanal (`1.0..7.1 -> 5.1`), Polyphase Blackman Sinc 64 fase + Closed-Loop `EP 0x83` Micro-ASRC, Biquad Butterworth `StudioSurroundShaper` (`24 Hz / 110 Hz / 120 Hz / 6,5 kHz / 12 kHz`) + *Haas delay* `15 ms`, *fold-down* `ApplyOutputTopology`, *Soft Limiter `tanh()`* (`0,85 -> 0,9885`), *Time-Alignment* (`0..25 ms`), *Lip-Sync* (`0..200 ms`), dan *Silence Gate* (`~600 ms`). | [06. Topologi Audio JRiver §6.5](./06_JRiver_Audio_Data_Topology.id.md#65-rantai-lengkap-filter-dsp--pengaman-audio-pada-aplikasi-pc-pc_stream_app) |
-| **Codec Lossless & Penjaga Bandwidth USB** | Kompresi **Adaptif Multi-Tahap** (lewati kanal hening `0x7F`, *Mid-Side* berpasangan, *1-bit Fine-Shift* `0..15`, *Packed Verbatim* `32..10b`) berpasangan dengan **Hybrid ABR** (`VBV 960 KB/s`, `EWMA 1.040 KB/s`, `BBA EP 0x83`, `QPC TX Stall`), *TPDF dither*, lantai aman `16-bit`, penahan `1.500 ms`, dan **Mode Experiment (`1..24 bit`)**. | [02. Spesifikasi Codec 96 kHz §2.3 & §2.5](./02_Lossless_96kHz_Codec_Specification.id.md#25-alur-filter-pengaman-bandwidth-lossless-adaptiveusbbudgetcontroller-hybrid-abr--mode-experiment) |
-| **Filter Sinkronisasi & Proteksi Hardware RP2350** | Penyatuan paket `0xA55A` + `CRC-8`, penahan awal *Prefill* (`64`) vs pemulihan cepat *Fast-Refill* (`16`), ramp *Fade-In Q16* `48-sampel`, hening nol `g_silence_block`, serta kendali clock ganda (*Hysteretic PLL* vs *Integer Clock Lock* `147,428571 MHz`). | [03. PIO 4-Lane & DMA §3.4](./03_PIO_4Lane_I2S_and_DualCore_DMA.id.md#34-alur-filter--pengaman-sinkronisasi-hardware-rp2350-zero) |
-| **Isolasi Kelistrikan & Anti-Backpowering** | Buffer Hardware `I_off` (`SN74LVC244A` berdaya `VCC33`) dan Alternatif Sensor Tegangan `GP10` (`10 kΩ / 100 kΩ` auto-Hi-Z), memutus bocoran tegangan `3,3 V` USB ke `IC602` saat HT306 mati. | [07. Arsitektur Utuh §7.3 & §7.4](./07_Complete_Architecture_and_Topology.id.md#73-topologi-kelistrikan-domain-daya--mekanisme-anti-backpowering) |
+| **Rantai DSP Audio PC** | Normalisasi kanal (`1.0..7.1 -> 5.1`), Polyphase Blackman Sinc 64 fase + Closed-Loop `EP 0x83` Micro-ASRC, Biquad Butterworth `StudioSurroundShaper` (`24 Hz / 110 Hz / 120 Hz / 6,5 kHz / 12 kHz`) + *Haas delay* `15 ms`, *fold-down* `ApplyOutputTopology`, *Soft Limiter `tanh()`* (`0,85 -> 0,9885`), *Time-Alignment* (`0..25 ms`), *Lip-Sync* (`0..200 ms`), dan *Silence Gate* (`~600 ms`). | [04. Topologi DSP Audio PC & Pemutar §4.5](./04_PC_Audio_DSP_and_Player_Topology.id.md#45-rantai-lengkap-filter-dsp--pengaman-audio-pada-aplikasi-pc-pc_stream_app) |
+| **Protokol Codec Lossless** | Kompresi **Adaptif Multi-Tahap** (deteksi `16-in-24`, lewati kanal hening `0x7F`, *Mid-Side* berpasangan, *1-bit Fine-Shift* `0..15`, prediktor `Order-4/1/2/0`, *Escaped Golomb-Rice* + `CRC-8`, *Packed Verbatim* `32..10b`). | [05. Spesifikasi Codec Lossless §5.3](./05_Lossless_Codec_Specification.id.md#53-pipeline-encoder-multi-tahap-order-4120-shift-mid-side--verbatim-guard) |
+| **Penjaga Bandwidth USB (Hybrid ABR)** | **Pipeline 7 Sub-Filter Pengaman**: Gerbang Hening (`~600 ms`) & Jeda Bangun (`250 ms`), Mode Experiment (`1..24 bit`), **VBV *Leaky-Bucket*** (`960 KB/s`), **EWMA Lambat** (`1.040 KB/s`), **BBA RP2350** (`EP 0x83`), **Stall QPC WinUSB**, *TPDF dither*, lantai aman `16-bit`, & Uji Naik Spekulatif `1.500 ms`. | [06. Filter Pengaman Bandwidth & Hybrid ABR §6.2–§6.3](./06_Adaptive_ABR_and_Safety_Filters.id.md#62-arbitrasi-gabungan-4-sensor--mesin-status-kedalaman-bit) |
+| **Filter Sinkronisasi & Proteksi RP2350** | Penyatuan paket `0xA55A` + `CRC-8`, penahan awal *Prefill* (`64`) vs pemulihan cepat *Fast-Refill* (`16`), ramp *Fade-In Q16* `48-sampel`, hening nol `g_silence_block`, serta kendali clock ganda (*Hysteretic PLL* vs *Integer Clock Lock* `147,428571 MHz`). | [07. PIO 4-Lane & DMA RP2350 §7.4](./07_RP2350_PIO_I2S_and_DualCore_DMA.id.md#74-mekanisme-filter-sinkronisasi--proteksi-hardware-rp2350-zero) |
+| **Isolasi Kelistrikan & Anti-Backpowering** | Buffer Hardware `I_off` (`SN74LVC244A` berdaya `VCC33`) dan Alternatif Sensor Tegangan `GP10` (`10 kΩ / 100 kΩ` auto-Hi-Z), memutus bocoran tegangan `3,3 V` USB ke `IC602` saat HT306 mati. | [01. Topologi Sistem Utuh §1.3 & §1.4](#13-topologi-kelistrikan-domain-daya--mekanisme-anti-backpowering) |

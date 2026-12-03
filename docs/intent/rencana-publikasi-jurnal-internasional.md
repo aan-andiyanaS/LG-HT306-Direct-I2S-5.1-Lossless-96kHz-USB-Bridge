@@ -50,7 +50,7 @@ flowchart TD
    * **Mekanisme *Bounded Escape Quotient* ($q \ge 15$):** Membatasi panjang kode unary maksimal 15 bit yang diikuti bit mentah ZigZag (`25-bit` / `32-bit`), menjamin ukuran paket selalu di bawah batas `1.020 Byte` bahkan pada sinyal *full-scale white noise*.
 
 #### Pemetaan Sumber di Codebase
-* Spesifikasi matematis & struktur paket 14-Byte: [`docs/02_Lossless_96kHz_Codec_Specification.md`](../02_Lossless_96kHz_Codec_Specification.md)
+* Spesifikasi matematis & struktur paket 14-Byte: [`docs/05_Lossless_Codec_Specification.md`](../05_Lossless_Codec_Specification.md) (serta kontrol laju ABR pada [`docs/06_Adaptive_ABR_and_Safety_Filters.md`](../06_Adaptive_ABR_and_Safety_Filters.md))
 * Implementasi C (Encoder & SRAM Decoder `< 0,03 ms`): [`firmware/include/lossless_codec.h`](../../firmware/include/lossless_codec.h), [`firmware/src/lossless_codec.c`](../../firmware/src/lossless_codec.c)
 * Implementasi vektorisasi NumPy: [`pc_streamer/ht306bridge/codec.py`](../../pc_streamer/ht306bridge/codec.py)
 * Harness pengujian bit-exactness: [`tests/verify_end_to_end.py`](../../tests/verify_end_to_end.py), [`firmware/tests/test_lossless_codec.c`](../../firmware/tests/test_lossless_codec.c)
@@ -87,9 +87,9 @@ flowchart TD
    * **Topologi Injeksi *No-Trace-Cutting* & Isolasi Domain Daya ($I_{\text{off}}$ / Dual-Mode Multiplexer):** Menyuntikkan I2S pada `Pad B` 5 resistor seri sambil mempertahankan bus `I2C` (`SDA`/`SCL`) untuk menjaga fungsi **69-Band Hardware Biquad EQ** bawaan pabrik, dilengkapi analisis komparatif proteksi buffer `SN74LVC244A`, multiplexer `2x SN74LVC157A` (koeksistensi DVD/USB DivX + PC), dan deteksi firmware `GP10 VCC33 Sense`.
 
 #### Pemetaan Sumber di Codebase
-* Arsitektur hardware & prosedur modifikasi PCB `EAX63554302`: [`docs/01_Hardware_Architecture_and_Mod_Guide.md`](../01_Hardware_Architecture_and_Mod_Guide.md)
-* Spesifikasi PIO 4-Lane & Dual-Core DMA: [`docs/03_PIO_4Lane_I2S_and_DualCore_DMA.md`](../03_PIO_4Lane_I2S_and_DualCore_DMA.md)
-* Topologi kelistrikan & *state machine* Anti-Backpowering: [`docs/07_Complete_Architecture_and_Topology.md`](../07_Complete_Architecture_and_Topology.md)
+* Arsitektur hardware & prosedur modifikasi PCB `EAX63554302`: [`docs/02_Hardware_Architecture_and_Mod_Guide.md`](../02_Hardware_Architecture_and_Mod_Guide.md)
+* Spesifikasi PIO 4-Lane & Dual-Core DMA: [`docs/07_RP2350_PIO_I2S_and_DualCore_DMA.md`](../07_RP2350_PIO_I2S_and_DualCore_DMA.md)
+* Topologi kelistrikan & *state machine* Anti-Backpowering: [`docs/01_System_Architecture_and_Topology.md`](../01_System_Architecture_and_Topology.md)
 * Kode sumber PIO & driver DMA: [`firmware/src/i2s_multi.pio`](../../firmware/src/i2s_multi.pio), [`firmware/src/i2s_engine.c`](../../firmware/src/i2s_engine.c), [`firmware/src/ht306_control.c`](../../firmware/src/ht306_control.c), [`firmware/src/main.c`](../../firmware/src/main.c)
 
 #### Metrik Evaluasi & Target Jurnal
@@ -126,7 +126,7 @@ flowchart TD
 #### Pemetaan Sumber di Codebase
 * Keputusan arsitektur Vendor Bulk vs UAC2: [`docs/decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.md`](../decisions/ADR-001_Vendor_Bulk_Bridge_Over_UAC2.md)
 * Isolasi multi-perangkat & arsitektur companion: [`docs/decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.md`](../decisions/ADR-002_PC_Companion_Architecture_and_Multi_Device_Isolation.md)
-* Topologi Dual-Endpoint JRiver WASAPI Exclusive: [`docs/06_JRiver_Audio_Data_Topology.md`](../06_JRiver_Audio_Data_Topology.md)
+* Topologi Dual-Endpoint JRiver WASAPI Exclusive & DSP PC: [`docs/04_PC_Audio_DSP_and_Player_Topology.md`](../04_PC_Audio_DSP_and_Player_Topology.md)
 * Implementasi C++ Core Audio, PolicyConfig, & WinUSB: [`pc_stream_app/src/audio_policy_manager.cpp`](../../pc_stream_app/src/audio_policy_manager.cpp), [`pc_stream_app/src/audio_capture.cpp`](../../pc_stream_app/src/audio_capture.cpp), [`pc_stream_app/src/audio_rate_dsp.h`](../../pc_stream_app/src/audio_rate_dsp.h), [`pc_stream_app/src/usb_transport.cpp`](../../pc_stream_app/src/usb_transport.cpp)
 
 #### Metrik Evaluasi & Target Jurnal
@@ -158,7 +158,7 @@ flowchart TD
 
 #### Pemetaan Sumber di Codebase
 * Keputusan arsitektur C++17 + WebView2: [`docs/decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md`](../decisions/ADR-003_JUCE8_WebView2_Modern_Desktop_UI.md)
-* Spesifikasi PRD & arsitektur aplikasi desktop: [`docs/05_PC_Audio_Bridge_PRD_and_Architecture.md`](../05_PC_Audio_Bridge_PRD_and_Architecture.md)
+* Spesifikasi PRD & arsitektur aplikasi desktop: [`docs/03_PC_Audio_Bridge_Architecture.md`](../03_PC_Audio_Bridge_Architecture.md)
 * Implementasi host C++17 & IPC dispatcher: [`pc_stream_app/src/main_webview.cpp`](../../pc_stream_app/src/main_webview.cpp), [`pc_stream_app/src/app_state.h`](../../pc_stream_app/src/app_state.h)
 * Modularisasi frontend & build assembler: [`pc_stream_app/tools/bundle_ui.py`](../../pc_stream_app/tools/bundle_ui.py), [`pc_stream_app/ui/shell.html`](../../pc_stream_app/ui/shell.html), [`pc_stream_app/ui/js/`](../../pc_stream_app/ui/js/)
 
